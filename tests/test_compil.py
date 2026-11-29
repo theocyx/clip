@@ -30,12 +30,12 @@ def _settings(monkeypatch, **extra):
     return cfg
 
 
-def _shorts(tmp_path, specs, seconds=2):
+def _shorts(tmp_path, specs, seconds=2, first=0):
     """specs : [(streamer, vues, infos)] → ids des clips, dans l'ordre."""
     ids = []
     with db.session() as s:
         srcs = {}
-        for k, (name, views, info) in enumerate(specs):
+        for k, (name, views, info) in enumerate(specs, start=first):
             if name not in srcs:
                 src = Source(name=name, platform="twitch", url=f"https://twitch.tv/{name.lower()}")
                 s.add(src)
@@ -288,6 +288,18 @@ def test_gta_only(monkeypatch, tmp_path):
         s.get(Clip, ids[0]).title = "Il gagne sur Minecraft"
         s.add(s.get(Clip, ids[0]))
         s.commit()
+    assert [x["clip"].id for x in compil.candidates("clip", 7)] == [ids[1]]
+    # vidéo d'actu / de tuto sans streamer suivi, et moments d'avant la sortie (attente, subathon) : écartés
+    more = _shorts(tmp_path, [("Cid", 700, {}), ("Dan", 600, {})], first=10)
+    with db.session() as s:
+        v = s.get(Video, s.get(Clip, more[0]).video_id)
+        v.source_id, v.title = None, "12 réglages PS5 à activer avant GTA 6"
+        s.add(v)
+        v = s.get(Video, s.get(Clip, more[1]).video_id)
+        v.created_at = datetime(2026, 11, 16, 20, 0)
+        s.add(v)
+        s.commit()
+    assert compil.gta6_released() == datetime(2026, 11, 18, 17, 0)  # 19/11 minuit à Paris moins 6 h
     assert [x["clip"].id for x in compil.candidates("clip", 7)] == [ids[1]]
     _cleanup()
 
