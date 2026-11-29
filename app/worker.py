@@ -698,15 +698,18 @@ def slots_left(s, platform: str) -> int:
 
 def rank(clip: Clip, video: Video, at: datetime | None = None, boosts: dict | None = None) -> float:
     """Valeur d'un clip pour la file : son score × le poids de son format (celui qui fait le plus de vues passe
-    devant), et en mode GTA 6 la fraîcheur compte (la hype ne dure pas)."""
+    devant). En mode GTA 6, un clip tout frais gagne au plus GTA6_FRESH_BONUS (15 %), bonus qui fond de moitié
+    toutes les GTA6_FRESH_HOURS : la fraîcheur départage deux clips proches, mais le meilleur passe toujours devant
+    (avant, le score était divisé par 2 toutes les 3 h et la file publiait le plus récent, même médiocre)."""
     kind = growth.kind_of_key(video.key)
     boost = (boosts.get(kind, 1.0) if boosts is not None else growth.boost(kind))
     if not gta6.active():
         return clip.score * boost
+    cfg = get_settings()
     age_h = max(0.0, ((at or now()) - clip.created_at).total_seconds() / 3600)
-    half = get_settings().gta6_fresh_hours
-    fresh = 0.5 ** (age_h / half) if half > 0 else 1.0
-    return clip.score * boost * fresh * (1.0 if gta6.is_gta6(video.title) else 0.5)
+    fresh = 0.5 ** (age_h / cfg.gta6_fresh_hours) if cfg.gta6_fresh_hours > 0 else 0.0
+    return clip.score * boost * (1 + max(0.0, cfg.gta6_fresh_bonus) * fresh) * \
+        (1.0 if gta6.is_gta6(video.title) else 0.5)
 
 
 WEAK_BOOST = growth.WEAK_BOOST

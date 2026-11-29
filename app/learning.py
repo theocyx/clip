@@ -529,7 +529,7 @@ def reviews() -> dict[int, dict]:
             dur = clip.end - clip.start
             bits = [f"{dur:.0f} s"]
             if info.get("llm") is not None:
-                bits.append(f"note IA {float(info['llm']):.0f}/10")
+                bits.append(f"note IA {round(float(info['llm']), 1):g}/10")
             if info.get("polish_score") is not None:
                 bits.append(f"relecture {float(info['polish_score']):.0f}/10")
             if info.get("teaser") is not None:

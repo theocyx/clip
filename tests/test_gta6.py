@@ -157,6 +157,13 @@ def test_fast_publishing(monkeypatch, day_one):
             s.add(Post(clip_id=c.id, platform="youtube"))
         s.commit()
         assert worker.can_post(s, "youtube")
+        # le meilleur clip passe devant même s'il a 6 h : la fraîcheur ne fait que départager des clips proches
+        first = worker.next_post(s, "youtube")
+        assert s.get(Clip, first.clip_id).title == "matin"
+        first.status = "cancelled"
+        s.add(first)
+        s.commit()
+        # à note proche, le clip frais sur GTA 6 passe devant (et devant un autre jeu mieux noté)
         assert s.get(Clip, worker.next_post(s, "youtube").clip_id).title == "soir"
         for p in s.exec(worker.select(Post).where(Post.platform == "youtube")).all():
             p.status = "cancelled"
