@@ -103,7 +103,7 @@ Tout reste local. La page **Stats** montre les chiffres, ce qui a été appris e
 
 - **Abonnés et monétisation** : à chaque relevé, Clip note les abonnés de la chaîne (courbe, rythme par jour, date estimée des 1000), les vues de nos Shorts sur 90 jours (objectif 10 M) et les heures de visionnage des vidéos longues (objectif 4000 h). YouTube Analytics donne aussi les **abonnés gagnés par vidéo** : ils comptent dans la note de chaque Short (on cherche ce qui fait s'abonner, pas seulement ce qui fait des vues).
 - **On double ce qui marche** (`GROWTH_MIX=true`) : chaque format (clips GTA, actus, histoires) est comparé aux autres sur les `MIX_DAYS` derniers jours. Le format qui fait le plus de vues passe devant dans la file ; un format nettement en dessous n'est plus produit qu'une fois tous les `MIX_TEST_DAYS` jours (pour retester), un format au-dessus est produit plus souvent (jusqu'à `NEWS_MAX_PER_DAY` / `STORY_MAX_PER_DAY`).
-- **Réserve** (`RESERVE=true`) : un clip GTA juste sous le seuil appris (note IA relevée, top %) n'est plus jeté ; il reste en file derrière les autres et part quand il n'y a rien de mieux, au lieu de laisser un créneau vide. `RESERVE_MAX` clips au plus.
+- **Réserve** (`RESERVE=true`) : un clip GTA juste sous le seuil appris (note IA relevée, top %) n'est plus jeté ; il reste en file derrière les autres et part quand il n'y a rien de mieux, au lieu de laisser un créneau vide. `RESERVE_MAX` clips au plus par plateforme (TikTok en pause ne prend pas les places de YouTube).
 - **Streamers qui marchent d'abord** (`SOURCE_PRIORITY=true`) : les lives et morceaux des streamers dont nos clips font le plus de vues sont enregistrés et traités en premier.
 - **Lien d'abonnement** (`SUBSCRIBE_LINK=true`) : « 🔔 Abonne-toi… » avec le lien `?sub_confirmation=1` dans chaque description YouTube.
 - **« Abonne-toi » à l'écran** : testé par l'amélioration continue sur une part des clips (`CLIP_CTA` = version par défaut) ; gardé seulement s'il fait mieux.
@@ -148,7 +148,7 @@ Actif automatiquement de la veille au soir du 19/11/2026 pendant 3 jours (ou bou
 - les lives sont vérifiés toutes les 90 s (Twitch en une seule requête, avec la catégorie « Grand Theft Auto VI » et le nombre de spectateurs) ;
 - les lives GTA 6 sont enregistrés en priorité, les plus regardés d'abord (puis l'ordre du catalogue ou `GTA6_PRIORITY`), au plus `GTA6_MAX_RECORDINGS` à la fois ; les autres attendent en file ;
 - chaque live est découpé en morceaux de 20 min traités pendant que le streamer joue encore, les morceaux GTA 6 passent devant le reste ;
-- les clips GTA 6 les plus récents sont publiés d'abord, toutes les 30 min et à toute heure (le quota YouTube reste ~6 envois/jour) ;
+- les meilleurs clips GTA 6 partent d'abord, un clip tout frais gagnant au plus `GTA6_FRESH_BONUS` (15 %) pour départager des clips proches ; envois toutes les 30 min et à toute heure (hors heures creuses) ;
 - une notification est envoyée à chaque nouveau live GTA 6.
 
 ## Santé du serveur

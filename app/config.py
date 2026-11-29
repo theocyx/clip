@@ -180,7 +180,10 @@ class Settings(BaseSettings):
     gta6_min_minutes_between_posts: int = 30
     gta6_publish_anytime: bool = True  # ignore les heures de publication pendant le mode
     gta6_max_posts_per_day: int = 0  # 0 = comme MAX_POSTS_PER_DAY
-    gta6_fresh_hours: float = 3  # mode GTA 6 : le score d'un clip est divisé par 2 toutes les N heures
+    # mode GTA 6 : bonus de fraîcheur dans la file (+15 % pour un clip tout neuf, moitié moins toutes les N heures).
+    # Jamais plus : la note du clip doit rester ce qui décide
+    gta6_fresh_bonus: float = 0.15
+    gta6_fresh_hours: float = 3
 
     # Vidéos d'actu générées de A à Z (voir app/news) : sujet trouvé dans des flux RSS, script écrit par l'IA
     # locale, voix off locale (Piper), images libres de droits, montage vertical et sous-titres mot à mot.
@@ -322,7 +325,7 @@ class Settings(BaseSettings):
     # Réserve : un clip GTA juste sous le seuil appris (note IA, top %) n'est plus jeté ; il part quand la file
     # serait vide (le 27/11 : 87 % des clips retirés, plus un seul clip GTA en file, des créneaux perdus)
     reserve: bool = True
-    reserve_max: int = 20  # clips gardés en réserve au plus (les mieux notés)
+    reserve_max: int = 20  # clips gardés en réserve au plus, par plateforme (les mieux notés)
     # Les streamers dont les clips marchent le mieux sont enregistrés et traités en premier
     source_priority: bool = True
     clip_cta: bool = False  # appel « abonne-toi » à l'écran en fin de clip (testé par l'amélioration continue)

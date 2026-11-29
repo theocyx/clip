@@ -20,7 +20,8 @@ Voici la transcription d'un extrait d'un live (sujet du live : « {video_title} 
 \"\"\"{text}\"\"\"
 
 Évalue son potentiel viral (drôle, surprenant, émouvant, instructif, autonome et compréhensible sans contexte).
-Sois exigeant : la plupart des extraits valent 3 à 6. 7 et plus seulement si un inconnu qui ne connaît pas
+Note de 1 à 10 AVEC UNE DÉCIMALE (ex. 6.4, 7.2, 7.9, 8.6) : sers-toi des décimales pour départager les extraits,
+deux extraits n'ont presque jamais la même note. Sois exigeant : la plupart des extraits valent 3 à 6. 7 et plus seulement si un inconnu qui ne connaît pas
 le streamer regarderait jusqu'au bout et le partagerait. Bavardage, lecture du chat, attente, menu, chargement :
 3 au maximum. Notre chaîne parle de GTA : un extrait qui ne parle pas du jeu (ou du RP) vaut 4 au maximum.
 Si l'extrait est une publicité, un passage sponsorisé, un placement de produit, un partenariat, un code promo,
@@ -38,7 +39,7 @@ Règles pour être vu au maximum sur TikTok et YouTube Shorts (style des clips G
   rendre ? », « Tu lui pardonnes ? »). Jamais un simple « ton avis ? ».
 - Citation : la phrase la plus marquante (drôle, choquante, culte) dite dans l'extrait, recopiée MOT POUR MOT
   depuis la transcription, 3 à 9 mots, sans guillemets. Rien d'inventé ni de vulgaire.
-Réponds UNIQUEMENT en JSON : {{"pub": <true|false>, "score": <entier 1-10>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
+Réponds UNIQUEMENT en JSON : {{"pub": <true|false>, "score": <note de 1 à 10 avec une décimale>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
 
 
 def _ollama_ok() -> bool:
@@ -66,6 +67,14 @@ def available() -> bool:
     return provider() != "none"
 
 
+def note10(value) -> float:
+    """Note sur 10 à une décimale : « 7,4 », « 7.4/10 » ou 74 (sur 100) donnent 7.4 (ValueError si illisible)."""
+    x = float(str(value).replace(",", ".").split("/")[0].strip())
+    if 10 < x <= 100:
+        x /= 10
+    return round(max(0.0, min(10.0, x)), 1)
+
+
 def parse(content: str) -> tuple[float, str, str, str, str] | None:
     """(score, titre, accroche, question, citation). Score 0 si l'IA y voit une pub / un passage sponsorisé."""
     m = re.search(r"\{.*\}", content or "", re.S)
@@ -74,7 +83,7 @@ def parse(content: str) -> tuple[float, str, str, str, str] | None:
     data = json.loads(m.group(0))
     clean = lambda k, n: str(data.get(k, "")).strip().strip('"')[:n]  # noqa: E731
     pub = data.get("pub") in (True, "true", "oui", 1)
-    return (0.0 if pub else float(data.get("score", 0)), clean("title", 90), clean("hook", 60), clean("question", 90),
+    return (0.0 if pub else note10(data.get("score", 0)), clean("title", 90), clean("hook", 60), clean("question", 90),
             clean("quote", 80))
 
 
@@ -168,14 +177,14 @@ Transcription : \"\"\"{text}\"\"\"
 Titre actuel : « {title} »
 Accroche affichée en haut de la vidéo : « {hook} »
 
-1. Note de 1 à 10 sa chance de faire beaucoup de vues auprès d'inconnus (7+ seulement si on le regarde
-   jusqu'au bout et qu'on a envie de le partager ou de commenter).
+1. Note de 1 à 10, avec une décimale (ex. 6.8, 7.3), sa chance de faire beaucoup de vues auprès d'inconnus
+   (7+ seulement si on le regarde jusqu'au bout et qu'on a envie de le partager ou de commenter).
 2. Améliore le titre : 30 à 60 caractères, ce qui se passe vraiment, à l'oral comme un pote qui raconte
    (le streamer + ce qu'il fait ou sa réaction + « GTA 6 »), curiosité sans dévoiler la fin, sans hashtag, sans « live » ni « stream », sans guillemets, jamais vulgaire
    ni trompeur (ne promets rien qui n'est pas dans l'extrait). Garde le titre actuel s'il est déjà excellent.{recent}
 3. Une question courte (8 mots max) sur CE moment, qui oblige à choisir son camp et se répond en un mot
    dans les commentaires (deux options, oui ou non, ou un pronostic). Jamais un simple « ton avis ? ».
-Réponds UNIQUEMENT en JSON : {{"score": <entier 1-10>, "title": "<titre>", "question": "<question>"}}"""
+Réponds UNIQUEMENT en JSON : {{"score": <note de 1 à 10 avec une décimale>, "title": "<titre>", "question": "<question>"}}"""
 
 
 def polish(text: str, title: str, hook: str = "", guidance: str = "",
@@ -194,7 +203,7 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
         if not m:
             return None
         data = json.loads(m.group(0))
-        return (float(data.get("score", 0)), str(data.get("title", "")).strip().strip('"')[:90],
+        return (note10(data.get("score", 0)), str(data.get("title", "")).strip().strip('"')[:90],
                 str(data.get("question", "")).strip().strip('"')[:90])
     except Exception as e:
         log.warning("Relecture IA échouée : %s", e)

@@ -83,6 +83,11 @@ def score_bar() -> float | None:
     return float(ordered[max(0, math.ceil(len(ordered) * min(cfg.publish_top_pct, 100) / 100) - 1)])
 
 
+def _n(note) -> str:
+    """Note de l'IA lisible : « 7 » ou « 7.4 »."""
+    return f"{round(float(note), 1):g}"
+
+
 def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float | None = None,
            floor: float | None = None) -> str:
     """Pourquoi ce clip ne doit pas partir automatiquement ("" = il peut partir)."""
@@ -96,10 +101,10 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
     floor = cfg.publish_min_llm if floor is None else floor
     note = info.get("llm")
     if floor > 0 and note is not None and float(note) < floor:
-        return f"Note de l'IA trop basse ({float(note):.0f}/10, minimum {floor:g})"
+        return f"Note de l'IA trop basse ({_n(note)}/10, minimum {floor:g})"
     second = info.get("polish_score")
     if floor > 0 and second is not None and float(second) < floor:
-        return f"Recalé à la relecture par l'IA ({float(second):.0f}/10, minimum {floor:g})"
+        return f"Recalé à la relecture par l'IA ({_n(second)}/10, minimum {floor:g})"
     if bar is not None and clip.score < bar:
         return f"Pas dans les {cfg.publish_top_pct:g} % meilleurs clips de la semaine (seuls ceux-là partent)"
     if cfg.topic_only and not engage.topic(f"{video.title} {keywords}", f"{clip.title} {info.get('text', '')}"):
@@ -114,7 +119,7 @@ def news_reason(clip: Clip, info: dict) -> str:
     cfg = get_settings()
     note = info.get("llm")
     if cfg.news_min_score > 0 and note is not None and float(note) < cfg.news_min_score:
-        return f"Sujet d'actu trop faible ({float(note):.0f}/10, minimum {cfg.news_min_score:g})"
+        return f"Sujet d'actu trop faible ({_n(note)}/10, minimum {cfg.news_min_score:g})"
     limit = min(cfg.queue_max_hours or 24, 24)
     if now() - clip.created_at > timedelta(hours=limit):
         return f"Actu en attente depuis plus de {limit:g} h : plus d'actualité"
@@ -227,7 +232,7 @@ def run() -> dict:
                         p.error = RESERVE + why
                         s.add(p)
                         s.commit()
-                    reserve.append((clip.score, p.id))
+                    reserve.append((p.platform, clip.score, p.id))
                 elif why:
                     p.status, p.error = "cancelled", f"Retiré : {why}"
                     s.add(p)
@@ -251,12 +256,18 @@ def run() -> dict:
                 out["retitled"] += 1
             done_titles[clip.id] = c.title
             recent.insert(0, _PART.sub("", c.title))
-        for _, pid in sorted(reserve, reverse=True)[max(0, cfg.reserve_max):]:  # réserve pleine : les moins bons
-            p = s.get(Post, pid)
-            p.status, p.error = "cancelled", f"Retiré : réserve pleine ({p.error[len(RESERVE):]})"
-            s.add(p)
-            out["cancelled"] += 1
-        out["reserve"] = min(len(reserve), max(0, cfg.reserve_max))
+        # réserve pleine : les moins bons partent. Comptée par plateforme : la file de TikTok (en pause) ne prend
+        # plus les places de YouTube (20 places partagées, ~11 pour YouTube : de bons clips frais retirés aussitôt)
+        kept = 0
+        for platform in sorted({r[0] for r in reserve}):
+            mine = sorted(((sc, pid) for pl, sc, pid in reserve if pl == platform), reverse=True)
+            kept = max(kept, min(len(mine), max(0, cfg.reserve_max)))
+            for _, pid in mine[max(0, cfg.reserve_max):]:
+                p = s.get(Post, pid)
+                p.status, p.error = "cancelled", f"Retiré : réserve pleine ({p.error[len(RESERVE):]})"
+                s.add(p)
+                out["cancelled"] += 1
+        out["reserve"] = kept
         s.commit()
     if out["cancelled"] or out["retitled"]:
         log.info("File d'envoi triée : %d clip(s) retiré(s), %d titre(s) corrigé(s)", out["cancelled"],
