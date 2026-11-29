@@ -460,6 +460,20 @@ def make_thumbnail(video: Video, src: Path, out: Path, m, cam, text: str, a: flo
 FRAME0 = 0.02  # s : la miniature ne couvre que la toute 1re image du Short
 
 
+def render_wide_master(src: Path, out: Path, body: list[tuple[float, float]], segments: list[dict]) -> str:
+    """Version 16:9 plein écran du moment (comme dans le live, sous-titres en bas), gardée à côté du Short pour la
+    vidéo de la semaine. "" si coupée (WIDE_MASTER=false) ou impossible : la compilation prendra alors le Short."""
+    s = get_settings()
+    if not s.wide_master:
+        return ""
+    try:
+        ass = subtitles.build_wide_ass(segments, body, s.font_name) if s.wide_subtitles else ""
+        return str(render.render_wide(src, body, ass, out.parent / f"{out.stem}_wide.mp4"))
+    except Exception as e:
+        log.warning("Version 16:9 du clip impossible (%s) : la vidéo de la semaine prendra le Short.", e)
+        return ""
+
+
 # appel à l'écran en fin de clip (essai « cta », jugé sur les interactions)
 CTA_TEXTS = {"abonne": "ABONNE-TOI POUR PLUS DE GTA 6", "partage": "ENVOIE ÇA À UN POTE QUI JOUE À GTA"}
 
@@ -576,6 +590,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                 status, err = "failed", str(e)
             else:
                 status, err = "ready", ""
+            wide = render_wide_master(src, out, body, segments) if status == "ready" and i == 1 else ""
             title = m.title + (f" ({label.lower()})" if label else "")
             with db.session() as ss:
                 clip = Clip(video_id=video_id, group=group, part=i, part_count=len(parts), start=a, end=b,
@@ -591,6 +606,9 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "thumb": thumb if status == "ready" else "",
                                                   "thumb_wide": thumb_wide if status == "ready" else "",
                                                   "thumb_frame0": frame0 and status == "ready",
+                                                  "wide": wide, "cam": cam.as_dict() if cam is not None else None,
+                                                  "wide_peak": highlights.out_time(body, m.features["peak"])
+                                                  if wide and m.features.get("peak") is not None else None,
                                                   "exp": {**exp, "zoom": "on" if punch else "off"}
                                                   if status == "ready" else {}})
                 if status == "ready":

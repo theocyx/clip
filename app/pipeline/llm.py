@@ -208,3 +208,33 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
     except Exception as e:
         log.warning("Relecture IA échouée : %s", e)
         return None
+
+
+CAPTION = """Voici ce que dit un streamer pendant un moment de son live GTA 6 (transcription automatique, avec des
+erreurs possibles) :
+« {text} »
+Titre actuel du clip : « {title} »
+Écris une légende courte (4 à 8 mots) qui dit clairement CE QUI SE PASSE dans la scène, au présent, en français
+correct, comme dans un TOP YouTube : sujet + action (exemples : « Il vole un avion en plein braquage », « La police
+le rattrape en pleine fuite », « Son chien attaque un passant »). Pas de citation, pas de guillemets, pas d'emoji,
+pas de hashtag, pas le nom du jeu, pas le nom du streamer, rien d'inventé. Si le titre actuel dit déjà clairement
+ce qui se passe, garde-le en plus court.
+Réponds UNIQUEMENT en JSON : {{"caption": "<légende>"}}"""
+
+
+def caption(text: str, title: str, timeout: float = 180) -> str:
+    """Légende courte « sujet + action » d'un moment (vidéo de la semaine), "" si l'IA locale n'est pas là ou
+    répond mal (le titre du Short servira)."""
+    if provider() != "ollama" or not (text or title).strip():
+        return ""
+    try:
+        m = re.search(r"\{.*\}", _ask_ollama(CAPTION.format(text=(text or "")[:2500], title=title), timeout=timeout,
+                                               max_tokens=60, temperature=0.4) or "", re.S)
+        out = str(json.loads(m.group(0)).get("caption", "")).strip().strip('"«» .') if m else ""
+    except Exception as e:
+        log.warning("Légende IA impossible : %s", e)
+        return ""
+    words = out.split()
+    if not 3 <= len(words) <= 10 or re.search(r"[#@\"“”]|https?://", out):
+        return ""
+    return out[:1].upper() + out[1:]

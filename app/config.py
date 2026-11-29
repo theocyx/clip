@@ -344,6 +344,13 @@ class Settings(BaseSettings):
     # Compilations longues hebdomadaires (app/compile.py) : les seules vidéos qui font des heures de visionnage
     compil: bool = True  # réglable aussi depuis la page Statistiques
     compil_kinds: str = "clip"  # clip (meilleurs moments GTA), story (histoires), news, séparés par des virgules
+    # Version 16:9 plein écran de chaque clip (comme dans le live), gardée à côté du Short : la vidéo de la semaine
+    # est montée avec elle plutôt qu'avec le Short vertical posé au milieu (« à refaire complètement », 29/11)
+    wide_master: bool = True
+    wide_subtitles: bool = True  # sous-titres en bas de la version 16:9
+    compil_wide_only: bool = True  # que des moments en plein écran 16:9 (version large rendue avec le Short, ou vidéo source encore là)
+    compil_captions: bool = True  # légende courte écrite par l'IA locale pour chaque moment (au lieu du titre brut du Short)
+    compil_moment_max: float = 50  # secondes au plus par moment (le passage autour du moment fort), 0 = tout le moment
     compil_gta_only: bool = True  # que des moments GTA (ni actus, ni histoires, ni autre jeu), COMPIL_KINDS ignoré
     compil_per_week: int = 2  # « vidéo de la semaine » 1 ou 2 fois par semaine (réglable sur la page Statistiques)
     compil_day: int = 6  # jour de publication (0 = lundi … 6 = dimanche)

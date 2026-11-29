@@ -202,3 +202,43 @@ def build_ass(segments: list[dict], a: float, b: float, font: str, part_label: s
             text = " ".join(_word_text(x["word"], j == i, keywords, pop=pop and i == 0) for j, x in enumerate(g))
             lines.append(f"Dialogue: 0,{ts(start)},{ts(min(end, dur))},Sub,,0,0,0,,{text}")
     return "\n".join(lines) + "\n"
+
+
+# ---------- Sous-titres 16:9 (vidéo de la semaine, plein écran) ----------
+
+WIDE_W, WIDE_H = 1920, 1080
+WIDE_HEADER = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,{font},58,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,120,120,{sub_v},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def build_wide_ass(segments: list[dict], pieces: list[tuple[float, float]], font: str, sub_v: int = 48) -> str:
+    """Sous-titres d'une version 16:9 plein écran : 3 à 6 mots en bas au centre, mot prononcé en jaune, sans
+    accroche ni carte (l'habillage de la vidéo de la semaine est posé à part)."""
+    dur = sum(y - x for x, y in pieces)
+    lines = [WIDE_HEADER.format(font=font, sub_v=int(sub_v))]
+    groups = [g for ws in words_in_pieces(segments, pieces) for g in group_words(ws, max_words=6, max_chars=34,
+                                                                                  max_pause=0.7)]
+    for gi, g in enumerate(groups):
+        g_end = g[-1]["end"]
+        if gi + 1 < len(groups):
+            g_end = min(max(g_end, groups[gi + 1][0]["start"]), g_end + 0.5)
+        for i, w in enumerate(g):
+            start = w["start"] if i else g[0]["start"]
+            end = g[i + 1]["start"] if i + 1 < len(g) else g_end
+            if end <= start:
+                end = start + 0.05
+            text = " ".join(_word_text(x["word"], j == i, True) for j, x in enumerate(g))
+            lines.append(f"Dialogue: 0,{ts(start)},{ts(min(end, dur))},Sub,,0,0,0,,{text}")
+    return "\n".join(lines) + "\n"
