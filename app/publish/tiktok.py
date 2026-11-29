@@ -84,7 +84,8 @@ def _check(r: httpx.Response) -> dict:
     return data.get("data", {})
 
 
-def upload(path: str, title: str) -> str:
+def upload(path: str, title: str, cover_ms: int = 1000) -> str:
+    """cover_ms : image de couverture (0 = 1re image, la miniature dessinée en style magazine)."""
     s = get_settings()
     headers = {"Authorization": f"Bearer {_access_token()}", "Content-Type": "application/json; charset=UTF-8"}
     size = os.path.getsize(path)
@@ -99,7 +100,7 @@ def upload(path: str, title: str) -> str:
             options = info.get("privacy_level_options") or ["SELF_ONLY"]
             privacy = s.tiktok_privacy if s.tiktok_privacy in options else "SELF_ONLY"
             body = {"post_info": {"title": title[:2200], "privacy_level": privacy, "disable_duet": False,
-                                  "disable_comment": False, "disable_stitch": False, "video_cover_timestamp_ms": 1000},
+                                  "disable_comment": False, "disable_stitch": False, "video_cover_timestamp_ms": max(0, int(cover_ms))},
                     "source_info": source}
             init = _check(http.post(f"{API}/post/publish/video/init/", headers=headers, json=body))
         publish_id, upload_url = init["publish_id"], init["upload_url"]

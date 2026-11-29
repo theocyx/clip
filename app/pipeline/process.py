@@ -333,6 +333,21 @@ def cam_crop(frame, cam):
     return frame.crop((int(cam.x * w), int(cam.y * h), int((cam.x + cam.w) * w), int((cam.y + cam.h) * h)))
 
 
+def hide_cam(frame, cam):
+    """Image du jeu avec la zone de la facecam très floutée (pour le fond des miniatures)."""
+    if frame is None or cam is None:
+        return frame
+    from PIL import Image, ImageDraw, ImageFilter
+
+    w, h = frame.size
+    pad = round(0.02 * w)
+    box = (int(cam.x * w) - pad, int(cam.y * h) - pad, int((cam.x + cam.w) * w) + pad, int((cam.y + cam.h) * h) + pad)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rectangle(box, fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(pad * 1.5))  # bords fondus : pas de rectangle visible
+    return Image.composite(frame.filter(ImageFilter.GaussianBlur(round(0.03 * w))), frame, mask)
+
+
 def video_source(video: Video) -> Source | None:
     if not video.source_id:
         return None
@@ -419,22 +434,30 @@ def dressing(video: Video, src: Path, out: Path, m, cam, body: list[tuple[float,
     return d
 
 
-def make_thumbnail(video: Video, src: Path, out: Path, m, cam, text: str, a: float, b: float) -> str:
-    """Miniature dessinée du Short (style magazine), "" si impossible."""
+def make_thumbnail(video: Video, src: Path, out: Path, m, cam, text: str, a: float, b: float) -> tuple[str, str]:
+    """Miniatures dessinées du Short (style magazine) : (verticale 1080x1920, 16:9 1280x720), "" si impossible.
+
+    La 16:9 part à YouTube (recherche, page de la vidéo, suggestions). La verticale devient la 1re image du Short
+    (couverture TikTok, image de départ) et peut être posée à la main dans l'appli YouTube (page Clips)."""
     s = get_settings()
     try:
         peak = m.features.get("peak")
         at = peak if peak is not None and a <= peak <= b else (a + b) / 2
         frame = grab_frame(src, at)
         if frame is None:
-            return ""
+            return "", ""
         tag = style.tag_for(m.title, m.features.get("text", ""), streamer_name(video))
-        path = style.thumbnail(frame, cam_crop(frame, cam), text, tag, out.parent / f"{out.stem}_thumb.jpg",
-                               s.font_name)
-        return str(path) if path else ""
+        face = cam_crop(frame, cam)
+        game = hide_cam(frame, cam)  # la facecam d'origine floutée : elle est reprise dans son propre cadre
+        tall = style.thumbnail(game, face, text, tag, out.parent / f"{out.stem}_thumb.jpg", s.font_name)
+        wide = style.thumbnail_wide(game, face, text, tag, out.parent / f"{out.stem}_thumb16.jpg", s.font_name)
+        return (str(tall) if tall else ""), (str(wide) if wide else "")
     except Exception as e:
         log.warning("Miniature impossible : %s", e)
-        return ""
+        return "", ""
+
+
+FRAME0 = 0.02  # s : la miniature ne couvre que la toute 1re image du Short
 
 
 # appel à l'écran en fin de clip (essai « cta », jugé sur les interactions)
@@ -501,7 +524,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
             label = f"Partie {i}/{len(parts)}" if len(parts) > 1 else ""
             out = s.clips_dir / str(video_id) / f"{group}_p{i}.mp4"
             t_i, body, punch = None, [(a, b)], None
-            thumb = ""
+            thumb, thumb_wide, frame0 = "", "", False
             try:
                 hook_text = (m.hook or m.title) if s.hook_title else ""
                 png = ""
@@ -519,6 +542,11 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                             if ask and s.end_question else "")
                 punch = punch_windows(m.features.get("peak"), body, t_i) if experiments.on(exp, "zoom") else None
                 dress = dressing(video, src, out, m, cam, body, t_i, hook_text) if mag else Dressing()
+                if mag and s.short_thumbnail and i == 1:
+                    thumb, thumb_wide = make_thumbnail(video, src, out, m, cam, hook_text or m.title, a, b)
+                    if thumb and s.thumb_first_frame:  # 1re image du Short = miniature (1/30 s, invisible à l'œil)
+                        dress.extras.append((thumb, 0, 0.0, FRAME0, False))
+                        frame0 = True
                 ass_hook = "" if dress.title else hook_text
                 hook_secs = s.title_seconds if mag else s.hook_seconds
                 try:
@@ -536,14 +564,13 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                         raise
                     log.warning("Montage dynamique impossible (%s), rendu simple.", str(e)[-200:])
                     t_i, body, punch = None, [(a, b)], None
-                    keep = dress.extras[:1] if dress.title else []  # seul le titre d'ouverture reste
+                    # seuls le titre d'ouverture et la 1re image (miniature) restent
+                    keep = [e for k, e in enumerate(dress.extras) if (k == 0 and dress.title) or e[0] == thumb]
                     ass = subtitles.build_ass(segments, a, b, s.font_name, label, ass_hook, hook_secs,
                                               hook_in_ass=not png, top=top, end_text=end_text,
                                               end_seconds=s.end_seconds, keywords=keywords, pop=pop, cta=cta,
                                               sub_v=dress.sub_v, source=dress.source, source_from=dress.source_from)
                     render.render(src, a, b, ass, out, png, s.hook_seconds, cam, extras=keep)
-                if mag and s.short_thumbnail and i == 1:
-                    thumb = make_thumbnail(video, src, out, m, cam, hook_text or m.title, a, b)
             except Exception as e:
                 log.exception("Rendu échoué")
                 status, err = "failed", str(e)
@@ -562,6 +589,8 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "cuts": len(body) - 1 if status == "ready" else 0,
                                                   "punch": bool(punch) if status == "ready" else False,
                                                   "thumb": thumb if status == "ready" else "",
+                                                  "thumb_wide": thumb_wide if status == "ready" else "",
+                                                  "thumb_frame0": frame0 and status == "ready",
                                                   "exp": {**exp, "zoom": "on" if punch else "off"}
                                                   if status == "ready" else {}})
                 if status == "ready":

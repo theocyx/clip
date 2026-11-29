@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     credit_card: bool = True  # photo + /pseudo + « SUIS-LE SUR TWITCH » à la fin du clip
     credit_seconds: float = 3.0
     short_thumbnail: bool = True  # miniature dessinée envoyée à YouTube (chaîne validée par téléphone requise)
+    # 1re image du Short = miniature verticale (1/30 s) : couverture TikTok, et image de départ reprise par YouTube
+    thumb_first_frame: bool = True
 
     # Publication
     auto_publish: bool = True

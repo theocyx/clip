@@ -448,6 +448,74 @@ def thumbnail(game, cam, text: str, tag: str, out: Path, font_name: str = "Monts
     return out
 
 
+def thumbnail_wide(game, cam, text: str, tag: str, out: Path, font_name: str = "Montserrat") -> Path | None:
+    """Miniature 1280x720 (16:9) envoyée à YouTube : c'est celle que montrent la recherche, la page de la vidéo et
+    les suggestions (YouTube ne laisse pas l'API régler l'image verticale du fil Shorts). Même codes que la
+    verticale : étiquette, titre blanc + fin du titre dans un bloc de couleur à gauche, facecam encadrée à droite."""
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+
+    words = key_words(text)
+    if game is None or not words:
+        return None
+    TW, TH = 1280, 720
+    bg = ImageOps.fit(game.convert("RGB"), (TW, TH), Image.LANCZOS)
+    bg = ImageEnhance.Contrast(ImageEnhance.Color(bg).enhance(1.25)).enhance(1.08).convert("RGBA")
+    shade = Image.new("L", (TW, 1))
+    for x in range(TW):  # gauche assombrie pour le titre
+        shade.putpixel((x, 0), round(255 * min(0.8, max(0.0, 1 - x / 820) * 0.85)))
+    bg.alpha_composite(Image.merge("RGBA", (*(Image.new("L", (TW, TH), 0),) * 3, shade.resize((TW, TH)))))
+    accent = accent_for(text)
+    dark = accent in (ACCENTS[3],)
+    d = ImageDraw.Draw(bg)
+    x0, y = 56, 70
+    if tag:
+        tf = font(44, "black", font_name)
+        _shadow_text(bg, (x0, y), tag.upper(), tf, accent, shadow=8, offset=(0, 4), stroke=3)
+        y += 66
+    max_w = 700 if cam is not None else 1100
+    hot_from = tail_start([w for w, _ in words])
+    size = 92
+    while True:
+        fnt = font(size, "black", font_name)
+        top_lines = wrap(words[:hot_from], fnt, max_w, max_lines=9) if hot_from else []
+        box_lines = wrap(words[hot_from:], fnt, max_w - 40, max_lines=9)
+        if len(top_lines) + len(box_lines) <= 4 or size <= 56:
+            break
+        size -= 6
+    line_h = round(size * 1.08)
+    for line in top_lines[:3]:
+        _shadow_text(bg, (x0, y), " ".join(w for w, _ in line), fnt, WHITE, shadow=12, offset=(0, 6), stroke=4)
+        y += line_h
+    y += 8
+    for line in box_lines[:2]:
+        txt = " ".join(w for w, _ in line)
+        tw = d.textlength(txt, font=fnt)
+        d.rounded_rectangle((x0 - 14, y - 4, x0 + tw + 22, y + line_h + 4), radius=16, fill=accent + (255,))
+        d.text((x0 + 4, y + 1), txt, font=fnt, fill=WHITE if dark else (14, 14, 14))
+        y += line_h + 12
+    if cam is not None:
+        cw = 470
+        ch = min(max(10, round(cw * cam.height / max(1, cam.width))), 420)
+        face = ImageOps.fit(cam.convert("RGB"), (cw, ch), Image.LANCZOS)
+        b = 10
+        frame = Image.new("RGBA", (cw + 2 * b, ch + 2 * b), (0, 0, 0, 0))
+        ImageDraw.Draw(frame).rounded_rectangle((0, 0, frame.width - 1, frame.height - 1), radius=36,
+                                                fill=accent + (255,))
+        mask = Image.new("L", (cw, ch), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, cw - 1, ch - 1), radius=28, fill=255)
+        frame.paste(face, (b, b), mask)
+        frame = frame.rotate(4, resample=Image.BICUBIC, expand=True)
+        shadow = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+        shadow.putalpha(frame.getchannel("A").point(lambda a: 170 if a else 0))
+        shadow = shadow.filter(ImageFilter.GaussianBlur(16))
+        px, py = TW - frame.width - 40, (TH - frame.height) // 2 + 30
+        bg.alpha_composite(shadow, (px, py + 14))
+        bg.alpha_composite(frame, (px, py))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    bg.convert("RGB").save(out, "JPEG", quality=90, optimize=True)
+    return out
+
+
 def tag_for(title: str, text: str = "", streamer: str = "") -> str:
     """Étiquette au-dessus du titre : « GTA 6 » sur tout contenu GTA, sinon le nom du streamer."""
     if re.search(r"\bgta\b|gta ?(6|vi)\b|vice city|grand theft", f"{title} {text}", re.I):

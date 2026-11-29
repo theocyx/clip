@@ -38,6 +38,7 @@
     {% if c.status == 'ready' %}
     <a class="dl" href="/clips/{{ c.id }}/download"><button class="sec" type="button">⬇ Télécharger</button></a>
     <button class="sec" type="button" data-share="/clips/{{ c.id }}/download" data-name="clip-{{ c.id }}.mp4" hidden>📲 Enregistrer / partager</button>
+    {% if c.id in thumbs %}<a class="dl" href="/clips/{{ c.id }}/thumb" title="À poser dans l'appli YouTube (Short → Modifier → Miniature) : seule façon d'avoir la miniature dans le fil Shorts"><button class="sec" type="button">🖼 Miniature</button></a>{% endif %}
     <details style="margin:8px 0"><summary>Textes à copier</summary>
       {% set t = texts[c.id] %}
       {% for label, val in [('Titre', t.title), ('Description YouTube', t.desc), ('Légende TikTok', t.tiktok), ('Hashtags', t.tags)] %}
