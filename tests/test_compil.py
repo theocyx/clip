@@ -23,7 +23,8 @@ def _settings(monkeypatch, **extra):
     base = {"compil": True, "compil_min": 3, "compil_min_seconds": 3, "compil_max": 8, "compil_days": 7,
             "compil_day": 6, "compil_day2": 2, "compil_hour": 15, "compil_publish_hour": 18, "compil_per_week": 2,
             "compil_per_streamer": 3, "compil_target_seconds": 0, "compil_intro": False, "compil_bumpers": False,
-            "compil_outro": False, "compil_voice": False, "compil_music": False, "compil_captions": False}
+            "compil_outro": False, "compil_voice": False, "compil_music": False, "compil_captions": False,
+            "compil_wide_only": False}
     for k, v in {**base, **extra}.items():
         monkeypatch.setattr(cfg, k, v)
     return cfg
@@ -311,7 +312,8 @@ def test_weekly_video_full_screen(monkeypatch, tmp_path):
     """Chaque moment en plein écran 16:9 (plus de Short vertical au centre), repère du rang dans un coin, bandeau
     avec la légende de l'IA à l'opposé de la facecam ; les moments sans version 16:9 sont retirés."""
     _cleanup()
-    _settings(monkeypatch, compil_intro=True, compil_bumpers=True, compil_outro=True, compil_captions=True)
+    _settings(monkeypatch, compil_intro=True, compil_bumpers=True, compil_outro=True, compil_captions=True,
+              compil_wide_only=True)
     for k, v in {"INTRO_MIN": 3.0, "TITLE_MIN": 1.0, "COLD_SECONDS": 0.6, "BUMPER_SECONDS": 0.5, "BUMPER_LONG": 0.6,
                  "OUTRO_SECONDS": 1.5}.items():
         monkeypatch.setattr(compil, k, v)
@@ -347,7 +349,7 @@ def test_weekly_video_full_screen(monkeypatch, tmp_path):
 def test_moment_cut_around_the_peak(monkeypatch, tmp_path):
     """Moment trop long : COMPIL_MOMENT_MAX secondes autour du moment fort, qui sert aussi aux flashs d'ouverture."""
     _cleanup()
-    _settings(monkeypatch, compil_moment_max=4, compil_min=2)
+    _settings(monkeypatch, compil_moment_max=4, compil_min=2, compil_wide_only=True)
     monkeypatch.setattr(art.style, "twitch_avatar", lambda *a, **k: None)
     _shorts(tmp_path, [("Ana", 50, {"wide": str(_wide_mp4(tmp_path / "w.mp4", 10)), "wide_peak": 8.0}),
                        ("Bob", 40, {"wide": str(_wide_mp4(tmp_path / "v.mp4", 6))})], seconds=3)
@@ -413,3 +415,81 @@ def test_wide_master_and_old_shorts(monkeypatch, tmp_path):
     live = {"clip": c, "video": Video(key="twitch-live:9", url="https://twitch.tv/ana", is_live=True), "info": {}}
     assert not compil.can_fetch(live)  # live enregistré : rien à re-télécharger
     _cleanup()
+
+
+def test_no_video_rather_than_vertical_shorts(monkeypatch, tmp_path):
+    """COMPIL_WIDE_ONLY : sans assez de moments en 16:9, pas de vidéo (et la page dit pourquoi) au lieu de
+    retomber sur des Shorts verticaux au centre (best of du 29/11 au soir)."""
+    _cleanup()
+    _settings(monkeypatch, compil_wide_only=True)
+    _shorts(tmp_path, [("Ana", 30, {}), ("Bob", 20, {}), ("Cid", 10, {"wide": str(_wide_mp4(tmp_path / "w.mp4"))})])
+    assert compil.make("clip", datetime(2026, 12, 6, 16, 0, tzinfo=PARIS), manual=True) is None
+    with db.session() as s:
+        assert not s.exec(select(Video).where(Video.key.startswith("compil:"))).all()
+    assert "pas encore assez de moments en plein écran 16:9 (1 disponibles" in compil.last_note()
+    # créneau du jour : retenté plus tard dans la journée, abandonné à 22 h
+    assert compil.make("clip", datetime(2026, 12, 6, 16, 0, tzinfo=PARIS)) is None
+    assert compil.due("clip", datetime(2026, 12, 6, 17, 0, tzinfo=PARIS))
+    compil.make("clip", datetime(2026, 12, 6, 22, 5, tzinfo=PARIS))
+    assert not compil.due("clip", datetime(2026, 12, 6, 22, 10, tzinfo=PARIS))
+    _cleanup()
+
+
+def test_failed_section_is_replaced_not_retried(monkeypatch, tmp_path):
+    """Passage d'une VOD impossible à re-télécharger : une seule tentative (plus de 2e essai au montage), le
+    moment est remplacé par un autre en 16:9, et il n'est plus retenté les fois suivantes."""
+    _cleanup()
+    _settings(monkeypatch, compil_wide_only=True)
+    monkeypatch.setattr(art.style, "twitch_avatar", lambda *a, **k: None)
+    ids = _shorts(tmp_path, [("Vod", 900, {})] + [(n, v, {"wide": str(_wide_mp4(tmp_path / f"w{n}.mp4"))})
+                                               for n, v in (("Ana", 50), ("Bob", 40), ("Cid", 30))])
+    with db.session() as s:
+        v = s.get(Video, s.get(Clip, ids[0]).video_id)
+        v.key, v.url = "twitch:2944110937", "https://www.twitch.tv/videos/2944110937"
+        s.add(v)
+        s.commit()
+    calls = []
+    monkeypatch.setattr(compil, "fetch_section", lambda x, d: calls.append(x["clip"].id))
+    vid = compil.make("clip", datetime(2026, 12, 6, 16, 0, tzinfo=PARIS), manual=True)
+    with db.session() as s:
+        clip = s.exec(select(Clip).where(Clip.video_id == vid)).first()
+        info = json.loads(s.get(ClipInfo, clip.id).data)
+        failed = json.loads(s.get(ClipInfo, ids[0]).data)
+    assert calls == [ids[0]] and sorted(info["items"]) == sorted(ids[1:])
+    assert failed.get("wide_fail")
+    assert not [x for x in compil.candidates("clip", 7) if compil.can_fetch(x)]  # plus retenté
+    _cleanup()
+
+
+def test_twitch_section_downloads_only_its_segments(monkeypatch, tmp_path):
+    """VOD Twitch (HLS) : seuls les segments du passage sont téléchargés (ffmpeg -ss relisait toute la VOD)."""
+    import functools
+    import http.server
+    import threading
+
+    vod = tmp_path / "vod"
+    vod.mkdir()
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=30",
+                    "-f", "lavfi", "-i", "sine=f=330:sample_rate=48000:duration=30", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-g", "60", "-c:a", "aac", "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
+                    "-hls_segment_filename", str(vod / "%d.ts"), str(vod / "index-dvr.m3u8")], check=True)
+    seen = []
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            seen.append(self.path)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(H, directory=str(vod)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/index-dvr.m3u8"
+    monkeypatch.setattr(compil, "stream_urls", lambda u: [url])
+    x = {"clip": Clip(id=1, video_id=1, group="g", start=20.3, end=24.3, title="t"),
+         "video": Video(key="twitch:1", url="https://www.twitch.tv/videos/1"), "info": {}}
+    _settings(monkeypatch)
+    try:
+        out = compil.fetch_section(x, tmp_path / "sec")
+    finally:
+        srv.shutdown()
+    assert out and 3.8 < compil.media.duration(out) < 4.3
+    segs = sorted(int(p.split("/")[-1].split(" ")[0].split(".")[0]) for p in seen if ".ts" in p)
+    assert segs and min(segs) >= 9 and max(segs) <= 12, segs  # 20,3-24,3 s : segments 10 à 12 (± 1)
