@@ -339,16 +339,164 @@ def pick(kind: str) -> list[dict]:
                 x["duration"] = media.duration(Path(x["clip"].path)) or x["duration"]
             except Exception:
                 pass
-        sel = select_items(cands)
-        if len(sel) >= cfg.compil_min and sum(x["duration"] for x in sel) >= cfg.compil_min_seconds:
-            return sel
+        for x in cands:
+            x["has_wide"] = bool(wide_file(x)) or source_file(x) is not None or can_fetch(x)
+        wide = [x for x in cands if x["has_wide"]]
+        for group in ((wide, cands) if cfg.compil_wide_only else (cands,)):
+            sel = select_items(group)  # plein écran d'abord ; Shorts au centre seulement s'il en manque
+            if len(sel) >= cfg.compil_min and sum(x["duration"] for x in sel) >= cfg.compil_min_seconds:
+                return sel
     return []
 
 
+def wide_file(x: dict) -> Path | None:
+    """Version 16:9 plein écran du moment, gardée à côté du Short au rendu (WIDE_MASTER)."""
+    p = x["info"].get("wide")
+    return Path(p) if p and Path(p).is_file() else None
+
+
+def source_file(x: dict) -> Path | None:
+    """Vidéo source du moment, si elle est encore sur le disque (gardée SOURCE_KEEP_DAYS jours)."""
+    p = getattr(x["video"], "path", "")
+    return Path(p) if p and Path(p).is_file() else None
+
+
+def can_fetch(x: dict) -> bool:
+    """Le passage peut être re-téléchargé (VOD Twitch / vidéo YouTube encore en ligne ; pas un live enregistré)."""
+    v = x["video"]
+    return (get_settings().wide_master and bool(getattr(v, "url", "")) and not getattr(v, "is_live", False)
+            and "-live:" not in getattr(v, "key", "") and getattr(v, "key", "").split(":")[0] in ("twitch", "youtube"))
+
+
+def fetch_section(x: dict, out_dir: Path) -> Path | None:
+    """Télécharge seulement le passage du moment dans la vidéo d'origine (la source est effacée après le rendu)."""
+    from .pipeline import sources
+
+    if not can_fetch(x):
+        return None
+    clip = x["clip"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for p in out_dir.glob("section.*"):
+        p.unlink(missing_ok=True)
+    cmd = ["yt-dlp", "--no-part", "--no-progress", "-f", sources.FORMAT,
+           "--download-sections", f"*{clip.start:.2f}-{clip.end:.2f}", "--force-keyframes-at-cuts",
+           "--merge-output-format", "mp4", "--retries", "5", "--fragment-retries", "20",
+           "-o", str(out_dir / "section.%(ext)s"), x["video"].url]
+    try:
+        r = _run(cmd, timeout=900)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.warning("Passage de « %s » non téléchargé : %s", clip.title, e)
+        return None
+    files = [p for p in out_dir.glob("section.*") if p.suffix not in (".part", ".ytdl", ".json")]
+    if r.returncode != 0 or not files:
+        log.warning("Passage de « %s » non téléchargé : %s", clip.title, (r.stderr or "")[-300:])
+        return None
+    return max(files, key=lambda p: p.stat().st_size)
+
+
+def ensure_wide(x: dict, work: Path | None = None) -> Path | None:
+    """Version 16:9 du moment : celle du rendu, sinon découpée dans la source si elle est encore là, sinon dans le
+    passage re-téléchargé (Shorts rendus avant la version 16:9). None si impossible : le Short servira."""
+    have = wide_file(x)
+    cfg = get_settings()
+    if have or not cfg.wide_master or not x["clip"].path:
+        return have
+    from .pipeline import render as prender, subtitles
+
+    clip = x["clip"]
+    pieces = [(clip.start, clip.end)]
+    src, cut = source_file(x), pieces
+    tmp = None
+    if src is None:
+        tmp = (work or Path(clip.path).parent) / f"section_{clip.id}"
+        src = fetch_section(x, tmp)
+        cut = [(0.0, clip.end - clip.start)]
+    if src is None:
+        return None
+    ass = ""
+    try:
+        if cfg.wide_subtitles:
+            tj = cfg.videos_dir / str(x["video"].id) / "transcript.json"
+            data = json.loads(tj.read_text()) if tj.is_file() else []
+            segs = data if isinstance(data, list) else data.get("segments", [])
+            ass = subtitles.build_wide_ass(segs, pieces, cfg.font_name) if segs else ""
+    except Exception:
+        ass = ""
+    out = Path(clip.path).with_name(Path(clip.path).stem + "_wide.mp4")
+    try:
+        prender.render_wide(src, cut, ass, out)
+    except Exception as e:
+        log.warning("Version 16:9 de « %s » impossible : %s", clip.title, e)
+        return None
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
+    peak = x["info"].get("peak")
+    extra = {"wide": str(out),
+             "wide_peak": float(peak) - clip.start if peak is not None and clip.start <= peak <= clip.end else None}
+    x["info"].update(extra)
+    with db.session() as s:
+        row = s.get(ClipInfo, clip.id)
+        data = json.loads(row.data) if row else {}
+        data.update(extra)
+        s.merge(ClipInfo(clip_id=clip.id, data=json.dumps(data, ensure_ascii=False)))
+        s.commit()
+    return out
+
+
+def widen(kind: str, sel: list[dict], work: Path, progress: Callable[[float], None] | None = None) -> list[dict]:
+    """Prépare la version 16:9 de chaque moment choisi. COMPIL_WIDE_ONLY : ceux qui n'en ont pas sont retirés
+    (s'il en reste assez), pour ne plus jamais mélanger plein écran et Short vertical au centre."""
+    if kind != "clip" or not get_settings().wide_master:
+        return sel
+    cfg = get_settings()
+    for k, x in enumerate(sel):
+        x["has_wide"] = ensure_wide(x, work) is not None
+        if progress:
+            progress(100 * (k + 1) / len(sel))
+    wide = [x for x in sel if x["has_wide"]]
+    if (cfg.compil_wide_only and len(wide) < len(sel) and len(wide) >= cfg.compil_min
+            and sum(x["duration"] for x in wide) >= cfg.compil_min_seconds):
+        log.info("Compilation : %d moment(s) sans version 16:9 retiré(s)", len(sel) - len(wide))
+        return wide
+    return sel
+
+
 def order(kind: str, sel: list[dict]) -> list[dict]:
-    """Clips GTA : compte à rebours, le meilleur à la fin (on reste jusqu'au bout). Sinon le meilleur d'abord."""
+    """Clips GTA : compte à rebours, le meilleur à la fin (on reste jusqu'au bout), mais on ouvre sur un moment
+    fort (le 4e meilleur) plutôt que sur le plus faible, et jamais deux fois le même streamer à la suite.
+    Sinon le meilleur d'abord."""
     best_first = sorted(sel, key=lambda x: (-x.get("rank", 0), -x["views"], -x["clip"].score))
-    return best_first[::-1] if kind == "clip" else best_first
+    if kind != "clip":
+        return best_first
+    seq = ([best_first[3]] + best_first[4:][::-1] + best_first[:3][::-1]) if len(best_first) >= 6 \
+        else best_first[::-1]
+    return spread(seq)
+
+
+def spread(seq: list[dict]) -> list[dict]:
+    """Évite deux moments du même streamer à la suite (le podium, les 3 derniers, ne bouge pas)."""
+    out = list(seq)
+    n = len(out)
+    fixed = max(0, n - 3)
+
+    def who(k: int) -> str:
+        return (out[k].get("streamer") or "").lower() if 0 <= k < n else ""
+
+    for i in range(1, n):
+        if not who(i) or who(i) != who(i - 1):
+            continue
+        if i < fixed:  # on fait venir un autre streamer plus loin à cette place
+            for j in range(i + 1, fixed):
+                if who(j) != who(i - 1) and who(i) not in (who(j - 1) if j - 1 != i else "", who(j + 1)):
+                    out[i], out[j] = out[j], out[i]
+                    break
+        elif i - 1 < fixed:  # juste avant le podium : on échange avec un moment plus tôt
+            for k in range(i - 2, -1, -1):
+                if who(k) != who(i) and who(i - 1) not in (who(k - 1), who(k + 1)):
+                    out[i - 1], out[k] = out[k], out[i - 1]
+                    break
+    return out
 
 
 # ---------- textes ----------
@@ -364,6 +512,32 @@ def clean_title(title: str) -> str:
 
     t = re.sub(r"\s*#\w+", "", strip_emojis(title or ""))
     return re.sub(r"\s{2,}", " ", t).strip(" -–:")
+
+
+_TITLE_PREFIX = re.compile(r"^\s*(?:[\w'’.\-]+(?:\s+[\w'’.\-]+){0,2}\s+)?gta\s*(?:6|vi)?\s*[:\-–|]\s*", re.I)
+
+
+def tidy_title(title: str) -> str:
+    """Titre du Short sans le préfixe « Untel GTA 6 : » / « GTA 6 - » ni hashtag ni emoji."""
+    t = _TITLE_PREFIX.sub("", clean_title(title))
+    t = t.strip(" .,:;-–")
+    return (t[:1].upper() + t[1:]) if t else clean_title(title)
+
+
+def captions(items: list[dict]) -> None:
+    """x["caption"] : légende « sujet + action » écrite par l'IA locale d'après ce qui est dit, sinon le titre du
+    Short nettoyé (les titres bruts tirés de la transcription se lisaient mal : « 97, on n'aurait plus mieux
+    faire »). L'IA est abandonnée après 2 échecs (occupée ou absente)."""
+    from .pipeline import llm
+
+    fails = 0
+    for x in items:
+        base = tidy_title(x["info"].get("polished_title") or x["clip"].title)
+        cap = ""
+        if get_settings().compil_captions and fails < 2:
+            cap = llm.caption(x["info"].get("text", ""), base)
+            fails = 0 if cap else fails + 1
+        x["caption"] = cap or base
 
 
 def label(kind: str, i: int, n: int) -> str:
@@ -513,11 +687,12 @@ def texts(kind: str, items: list[dict], starts: list[float], at: datetime | None
     if intro > 0 and (not starts or starts[0] >= 10):
         lines.append("0:00 Intro")
     for i, (x, t0) in enumerate(zip(items, starts)):
-        low = x["clip"].title.lower()
+        name = x.get("caption") or clean_title(x["clip"].title)
+        low = name.lower()
         who = f"{x['streamer']} : " if kind == "clip" and x["streamer"] and x["streamer"].lower() not in low \
             and speakable(x["streamer"]).lower() not in low else ""
         t0 = 0.0 if i == 0 and not (intro > 0 and t0 >= 10) else t0
-        lines.append(f"{stamp(t0)} {x.get('label') or label(kind, i, n)} {who}{clean_title(x['clip'].title)}"[:120])
+        lines.append(f"{stamp(t0)} {x.get('label') or label(kind, i, n)} {who}{name}"[:120])
     if kind == "clip" and names:
         lines += ["", "🎮 Streamers (allez les soutenir) :"]
         for name in names:
@@ -574,6 +749,19 @@ def game_and_cam(img, info: dict):
     return img, None
 
 
+def wide_cam(img, box: dict | None):
+    """Facecam découpée dans une image 16:9 (cadre en fractions de l'image), un peu élargie ; None sans facecam."""
+    if img is None or not box or box.get("w", 0) <= 0 or box.get("h", 0) <= 0:
+        return None
+    w, h = img.size
+    mx, my = box["w"] * 0.08, box["h"] * 0.08
+    x0, y0 = max(0.0, box["x"] - mx), max(0.0, box["y"] - my)
+    x1, y1 = min(1.0, box["x"] + box["w"] + mx), min(1.0, box["y"] + box["h"] + my)
+    if (x1 - x0) * w < 40 or (y1 - y0) * h < 40:
+        return None
+    return img.crop((round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h)))
+
+
 def avatar_for(x: dict):
     """Photo Twitch du streamer (en cache), None sinon (initiale sur un dégradé à la place)."""
     from .pipeline import chat, style
@@ -590,10 +778,17 @@ def make_thumbnail(kind: str, items: list[dict], out: Path) -> Path | None:
     """Miniature 1280x720 : « TOP 15 » en très gros, accroche du n° 1, image du jeu et facecam du n° 1."""
     try:
         best = max(items, key=lambda x: (x.get("rank", 0), x["views"]))
-        src = Path(best["clip"].path)
-        dur = media.duration(src) or best["duration"]
-        img = grab(src, best.get("ss", 0.0) + max(0.5, dur * 0.55), out.with_suffix(".frame.png"))
-        game, cam = game_and_cam(img, best["info"])
+        if best.get("wide"):  # image 16:9 du moment fort, facecam découpée dans le coin où elle est
+            off = peak_offset(best)
+            at_s = off + 0.3 if off is not None else best["ss"] + best["dur"] * 0.55
+            img = grab(best["src"], at_s, out.with_suffix(".frame.png"))
+            cam = wide_cam(img, best["info"].get("cam"))
+            game = img.crop((0, 0, img.width, round(img.height * 0.82))) if img is not None else None  # sans sous-titres
+        else:
+            src = Path(best["clip"].path)
+            dur = media.duration(src) or best["duration"]
+            img = grab(src, best.get("ss", 0.0) + max(0.5, dur * 0.55), out.with_suffix(".frame.png"))
+            game, cam = game_and_cam(img, best["info"])
         n = len(items)
         if kind == "clip":
             big, tag, hook = f"TOP {n}", "GTA 6 · LA SEMAINE", short_hook(best, 40)
@@ -820,27 +1015,89 @@ def mix_cmd(raw: Path, out: Path, total: float, voice: Path | None = None, sfx: 
 HEADERS = {"clip": "Top GTA 6 de la semaine", "story": "Histoires vraies", "news": "L'actu de la semaine"}
 
 
+def peak_offset(x: dict) -> float | None:
+    """Instant fort du moment dans sa version 16:9 (pic de son / du chat)."""
+    info = x["info"]
+    off = info.get("wide_peak")
+    if off is None and info.get("peak") is not None and not info.get("cuts"):
+        off = float(info["peak"]) - x["clip"].start
+    return float(off) if off is not None and 0 <= off <= x["dur_full"] else None
+
+
 def prepare(kind: str, items: list[dict], work: Path) -> None:
-    """Pour chaque moment : début (sans la 1re image miniature), durée, rang, couleur, photo du streamer, fond."""
+    """Pour chaque moment : version 16:9 plein écran (sinon le Short sans sa 1re image miniature), passage gardé
+    (COMPIL_MOMENT_MAX s autour du moment fort), rang, couleur, légende, photo du streamer, fond, coin de la facecam."""
+    cfg = get_settings()
     n = len(items)
+    if kind == "clip":
+        captions(items)
     for i, x in enumerate(items):
-        src = Path(x["clip"].path)
-        ss = FRAME0_SKIP if x["info"].get("thumb_frame0") else 0.0
-        dur = max(0.5, (media.duration(src) or x["duration"]) - ss)
+        wide = ensure_wide(x, work) if kind == "clip" else None
+        if wide:
+            src, ss0 = wide, 0.0
+        else:
+            src = Path(x["clip"].path)
+            ss0 = FRAME0_SKIP if x["info"].get("thumb_frame0") else 0.0
+        full = max(0.5, (media.duration(src) or x["duration"]) - ss0)
+        x.update(src=src, wide=bool(wide), dur_full=full)
+        ss, dur = ss0, full
+        top = cfg.compil_moment_max
+        if top > 0 and full > top + 3:  # moment trop long : le passage autour du moment fort
+            off = peak_offset(x) if wide else None
+            start = min(max(0.0, (off if off is not None else top * 0.45) - top * 0.55), full - top)
+            ss, dur = ss0 + start, top
         rank = rank_of(kind, i, n)
-        x.update(src=src, ss=ss, dur=dur, rank_no=rank, label=label(kind, i, n),
+        x.update(ss=ss, dur=dur, rank_no=rank, label=label(kind, i, n),
                  accent=art.accent(rank) if kind == "clip" else art.CYCLE[i % len(art.CYCLE)])
+        x.setdefault("caption", tidy_title(x["clip"].title))
         x["avatar"] = avatar_for(x) if kind == "clip" else None
         img = grab(src, ss + dur * 0.5, work / f"still_{i}.png")
-        x["still"] = game_and_cam(img, x["info"])[0]
+        x["still"] = img if wide else game_and_cam(img, x["info"])[0]
+        cam = x["info"].get("cam") or {}
+        cx, cy = cam.get("x", 0) + cam.get("w", 0) / 2, cam.get("y", 0) + cam.get("h", 0) / 2
+        # facecam en bas à gauche : bandeau à droite ; facecam en haut à gauche : repère à droite
+        x["lower_right"] = bool(cam) and cx < 0.5 and cy > 0.5
+        x["corner_right"] = bool(cam) and cx < 0.5 and cy <= 0.5
 
 
 def hot_start(x: dict) -> float:
-    """Instant fort d'un Short pour les flashs de l'ouverture : son accroche (le moment fort montré d'abord) s'il
-    en a une, sinon vers 40 % du clip."""
+    """Instant fort pour les flashs de l'ouverture : le moment fort (version 16:9) ou l'accroche du Short (le
+    moment fort montré d'abord), sinon vers 40 % du passage."""
+    if x.get("wide"):
+        off = peak_offset(x)
+        if off is not None and x["ss"] <= off - 0.5 <= x["ss"] + x["dur"] - 1.5:
+            return off - 0.5
+        return x["ss"] + x["dur"] * 0.4
     if x["info"].get("teaser"):
         return x["ss"] + 0.15
     return x["ss"] + x["dur"] * 0.4
+
+
+def wide_segment_cmd(src: Path, corner_png: Path, lower_png: Path | None, out: Path, dur: float,
+                     audio: bool = True, ss: float = 0.0, white_in: bool = False,
+                     lower_until: float = 5.0, from_right: bool = False) -> list[str]:
+    """Le moment en plein écran 16:9 (comme dans le live), repère du rang dans un coin tout le long, bandeau
+    d'annonce qui glisse du bord où il est posé les `lower_until` premières secondes (sans passer sur la
+    facecam). Fondu du son de 60 ms à chaque bout."""
+    lu = max(1.0, min(lower_until, dur - 0.6))
+    sign = "" if from_right else "-"
+    vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+          "fps=30[b0];[b0][1:v]overlay=0:0[b1];")
+    last = "[b1]"
+    if lower_png:
+        vf += (f"[b1][2:v]overlay=x='{sign}W*max(0,1-t/0.35){sign or '+'}W*max(0,(t-{lu:.2f})/0.35)':y=0"
+               f":enable='lte(t,{lu + 0.4:.2f})'[b2];")
+        last = "[b2]"
+    vf += f"{last}null" + (",fade=t=in:st=0:d=0.2:color=white" if white_in else "") + ",format=yuv420p[v];"
+    fade = f"afade=t=in:st=0:d=0.06,afade=t=out:st={max(0.0, dur - 0.08):.3f}:d=0.08"
+    silent = 2 + (1 if lower_png else 0)
+    vf += (f"[0:a]aresample=48000,aformat=channel_layouts=stereo,{fade}[a]" if audio else
+           f"[{silent}:a]atrim=0:{dur:.3f}[a]")
+    seek = ["-ss", f"{ss:.3f}"] if ss > 0 else []
+    return ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src), "-i", str(corner_png),
+            *(["-i", str(lower_png)] if lower_png else []), "-f", "lavfi", "-t", f"{dur:.3f}",
+            "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", vf, "-map", "[v]", "-map", "[a]",
+            "-t", f"{dur:.3f}", *art.VIDEO_ARGS, *art.AUDIO_ARGS, *art.MUX_ARGS, str(out)]
 
 
 def render(kind: str, items: list[dict], work: Path, header: str, at: datetime | None = None,
@@ -875,11 +1132,17 @@ def render(kind: str, items: list[dict], work: Path, header: str, at: datetime |
             for j, x in enumerate(hot):
                 a = hot_start(x)
                 d = max(0.8, min(COLD_SECONDS, x["ss"] + x["dur"] - a - 0.1))
-                png = art.panel(work / f"cold_{j}.png", "Cette semaine", "", clean_title(x["clip"].title),
-                                x["streamer"], x["avatar"], x["accent"], 0, 1, tease="À voir dans ce top",
-                                platform=x["platform"])
                 out = work / f"cold_{j}.mp4"
-                r = _run(segment_cmd(x["src"], png, out, d, has_audio(x["src"]), ss=a, white_in=True))
+                if x["wide"]:
+                    png = art.corner(work / f"cold_{j}.png", "", x["accent"], 0, 1, text="À voir dans ce top",
+                                     right=x["corner_right"])
+                    cmd = wide_segment_cmd(x["src"], png, None, out, d, has_audio(x["src"]), ss=a, white_in=True)
+                else:
+                    png = art.panel(work / f"cold_{j}.png", "Cette semaine", "", x["caption"], x["streamer"],
+                                    x["avatar"], x["accent"], 0, 1, tease="À voir dans ce top",
+                                    platform=x["platform"])
+                    cmd = segment_cmd(x["src"], png, out, d, has_audio(x["src"]), ss=a, white_in=True)
+                r = _run(cmd)
                 if r.returncode == 0:
                     flashes.append(out)
             cold = sum(media.duration(p) for p in flashes)
@@ -915,10 +1178,21 @@ def render(kind: str, items: list[dict], work: Path, header: str, at: datetime |
     starts, kept = [], []
     for i, x in enumerate(items):
         rank = x["rank_no"]
-        png = art.panel(work / f"panel_{i}.png", header, x["label"], clean_title(x["clip"].title), x["streamer"],
-                        x["avatar"], x["accent"], i, n, tease_for(kind, rank, n, i), x["platform"])
         seg = work / f"seg_{i:02d}.mp4"
-        r = _run(segment_cmd(x["src"], png, seg, x["dur"], has_audio(x["src"]), ss=x["ss"]))
+        if x["wide"]:
+            top_txt = f"Top {n} GTA 6" if kind == "clip" else header
+            tease = tease_for(kind, rank, n, i)
+            corner = art.corner(work / f"corner_{i}.png", x["label"], x["accent"], i, n,
+                                text=tease or top_txt, right=x["corner_right"])
+            lower = art.lower_third(work / f"lower_{i}.png", x["label"], x["caption"], x["streamer"], x["avatar"],
+                                    x["accent"], x["platform"], right=x["lower_right"])
+            cmd = wide_segment_cmd(x["src"], corner, lower, seg, x["dur"], has_audio(x["src"]), ss=x["ss"],
+                                   from_right=x["lower_right"])
+        else:
+            png = art.panel(work / f"panel_{i}.png", header, x["label"], x["caption"], x["streamer"],
+                            x["avatar"], x["accent"], i, n, tease_for(kind, rank, n, i), x["platform"])
+            cmd = segment_cmd(x["src"], png, seg, x["dur"], has_audio(x["src"]), ss=x["ss"])
+        r = _run(cmd)
         if r.returncode != 0:
             log.warning("Compilation : Short ignoré (%s) : %s", x["clip"].title, r.stderr[-300:])
             continue
@@ -1024,7 +1298,6 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
         if not manual:
             platforms._put("compil_skip:" + key, now().isoformat())
         return None
-    items = order(kind, sel)
     with db.session() as s:
         v = Video(key=key, url="", title=f"Compilation {growth.KINDS[kind]}", status="compiling")
         s.add(v)
@@ -1032,8 +1305,10 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
         vid = v.id
     work = get_settings().clips_dir / f"compil_{vid}"
     try:
+        work.mkdir(parents=True, exist_ok=True)
+        items = order(kind, widen(kind, sel, work, progress=lambda p: _progress(vid, 0.3 * p)))
         path, starts, kept, intro = render(kind, items, work, HEADERS.get(kind, ""), at,
-                                           progress=lambda p: _progress(vid, p))
+                                           progress=lambda p: _progress(vid, 30 + 0.7 * p))
         hours = live_hours(get_settings().compil_days) if kind == "clip" else 0.0
         style_name = choose_title_style(title_styles(kept, hours)) if kind == "clip" else ""
         title, desc, tags = texts(kind, kept, starts, at, intro=intro, style_name=style_name, hours=hours)

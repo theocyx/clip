@@ -505,3 +505,114 @@ def thumbnail(game, cam, big: str, hook: str, tag: str, out: Path) -> Path | Non
     if out.stat().st_size > 1_900_000:  # limite YouTube : 2 Mo
         bg.convert("RGB").save(out, "JPEG", quality=74, optimize=True)
     return out
+
+
+# ---------- habillage plein écran (version 16:9 du moment) ----------
+
+def corner(out: Path, label: str, color, idx: int, n: int, text: str = "", right: bool = False) -> Path:
+    """Petit repère permanent dans un coin (là où la facecam n'est pas) : rang dans un bloc de couleur, « TOP 15 ·
+    GTA 6 » à côté, et les points du compte à rebours dessous."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    pad, x0, y0 = 22, 40, 36
+    lf = style.font(64, "black")
+    tf = style.font(30, "black")
+    lw = d.textlength(label, font=lf) if label else 0
+    tw = d.textlength(text.upper(), font=tf) if text else 0
+    bw = (lw + 2 * pad if label else 0)
+    box_h = 92
+    total = bw + (tw + 2 * pad if text else 0)
+    if right:
+        x0 = W - 40 - total
+    if text:
+        d.rounded_rectangle((x0 + bw - (16 if label else 0), y0, x0 + total, y0 + box_h), radius=18,
+                            fill=(12, 12, 16, 200))
+        d.text((x0 + bw + pad, y0 + box_h / 2), text.upper(), font=tf, fill=WHITE + (255,), anchor="lm")
+    if label:
+        d.rounded_rectangle((x0, y0, x0 + bw, y0 + box_h), radius=18, fill=tuple(color) + (255,))
+        d.text((x0 + bw / 2, y0 + box_h / 2 + 2), label, font=lf, fill=(14, 14, 14, 255), anchor="mm")
+    if n > 1:
+        n_show = min(n, 20)
+        gap = 22
+        cx = x0 + (n_show - 1) * gap / 2 + 10 if not right else x0 + total - (n_show - 1) * gap / 2 - 10
+        y = y0 + box_h + 26
+        x = cx - gap * (n_show - 1) / 2
+        cur = round(idx * (n_show - 1) / max(1, n - 1)) if n > n_show else idx
+        for k in range(n_show):
+            r = 9 if k == cur else 6
+            if k == cur:
+                d.ellipse((x - r, y - r, x + r, y + r), fill=tuple(color) + (255,), outline=(0, 0, 0, 255), width=2)
+            elif k < cur:
+                d.ellipse((x - r, y - r, x + r, y + r), fill=(255, 255, 255, 235), outline=(0, 0, 0, 160), width=1)
+            else:
+                d.ellipse((x - r, y - r, x + r, y + r), outline=(255, 255, 255, 200), width=2)
+            x += gap
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out)
+    return out
+
+
+def lower_third(out: Path, label: str, title: str, name: str, avatar, color, platform: str = "",
+                right: bool = False) -> Path:
+    """Bandeau d'annonce du moment (affiché ~5 s au début, il glisse) : gros rang dans un bloc de couleur, titre du
+    moment sur fond sombre (mots clés en jaune), photo et pseudo du streamer au-dessus. Au-dessus des sous-titres,
+    du côté opposé à la facecam."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    words = style.key_words(title)
+    max_w = 860
+    size = 50
+    while True:
+        fnt = style.font(size, "black")
+        lines = style.wrap(words, fnt, max_w, max_lines=9) if words else []
+        if len(lines) <= 2 or size <= 34:
+            break
+        size -= 4
+    lines = lines[:2]
+    step = round(size * 1.2)
+    text_w = max((sum(d.textlength(w, font=fnt) for w, _ in ln) + d.textlength(" ", font=fnt) * (len(ln) - 1)
+                  for ln in lines), default=0)
+    pad = 28
+    bar_h = max(step * len(lines) + 2 * pad - 8, 120)
+    lf = style.font(110 if len(label) <= 3 else 80, "black")
+    sq = max(bar_h, round(d.textlength(label, font=lf)) + 40) if label else 0
+    bar_w = text_w + 2 * pad
+    total = sq + bar_w
+    bottom = H - 150
+    top = bottom - bar_h
+    x0 = W - 60 - total if right else 60
+    # bloc du rang + bande du titre
+    if label:
+        d.rounded_rectangle((x0, top, x0 + sq, bottom), radius=22, fill=tuple(color) + (255,))
+        d.text((x0 + sq / 2, top + bar_h / 2 + 4), label, font=lf, fill=(14, 14, 14, 255), anchor="mm")
+    bx = x0 + sq - (22 if label else 0)
+    d.rounded_rectangle((bx, top, x0 + total, bottom), radius=22, fill=(12, 12, 16, 215))
+    if label:
+        d.rectangle((x0 + sq - 22, top, x0 + sq, bottom), fill=tuple(color) + (255,))
+    y = top + (bar_h - step * len(lines)) / 2
+    space = d.textlength(" ", font=fnt)
+    for ln in lines:
+        x = x0 + sq + pad
+        for w, hot in ln:
+            d.text((x, y), w, font=fnt, fill=(YELLOW if hot else WHITE) + (255,))
+            x += d.textlength(w, font=fnt) + space
+        y += step
+    who = name_tag(name, avatar, color, size=86, font_size=40)
+    if who is not None:
+        wx = x0 + total - who.width if right else x0
+        img.alpha_composite(who, (round(wx), round(top - who.height - 12)))
+        where = {"twitch": ("SUR TWITCH", style.PURPLE), "youtube": ("SUR YOUTUBE", (230, 33, 23))}.get(platform)
+        if where:
+            pill = text_sprite(where[0], 24, WHITE, stroke=0, shadow=0)
+            pw, ph = pill.width + 8, pill.height
+            px = wx + who.width + 16 if not right else wx - pw - 16
+            py = top - who.height / 2 - 12 - ph / 2
+            d.rounded_rectangle((px, py, px + pw, py + ph), radius=ph // 2, fill=where[1] + (255,))
+            img.alpha_composite(pill, (round(px + 4), round(py)))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out)
+    return out

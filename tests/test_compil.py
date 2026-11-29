@@ -23,7 +23,7 @@ def _settings(monkeypatch, **extra):
     base = {"compil": True, "compil_min": 3, "compil_min_seconds": 3, "compil_max": 8, "compil_days": 7,
             "compil_day": 6, "compil_day2": 2, "compil_hour": 15, "compil_publish_hour": 18, "compil_per_week": 2,
             "compil_per_streamer": 3, "compil_target_seconds": 0, "compil_intro": False, "compil_bumpers": False,
-            "compil_outro": False, "compil_voice": False, "compil_music": False}
+            "compil_outro": False, "compil_voice": False, "compil_music": False, "compil_captions": False}
     for k, v in {**base, **extra}.items():
         monkeypatch.setattr(cfg, k, v)
     return cfg
@@ -280,4 +280,128 @@ def test_gta_only(monkeypatch, tmp_path):
         s.add(s.get(Clip, ids[0]))
         s.commit()
     assert [x["clip"].id for x in compil.candidates("clip", 7)] == [ids[1]]
+    _cleanup()
+
+
+# ---------- refonte plein écran 16:9 (après la vidéo 9dCtksSESjI, jugée « à refaire complètement ») ----------
+
+def _wide_mp4(path, seconds=3):
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc=size=640x360:rate=30:duration={seconds}",
+                    "-f", "lavfi", "-i", f"sine=f=330:sample_rate=48000:duration={seconds}", "-c:a", "aac",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-shortest", str(path)],
+                   check=True)
+    return path
+
+
+def _size(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                          "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout.strip()
+    return tuple(int(v) for v in out.split(","))
+
+
+def test_weekly_video_full_screen(monkeypatch, tmp_path):
+    """Chaque moment en plein écran 16:9 (plus de Short vertical au centre), repère du rang dans un coin, bandeau
+    avec la légende de l'IA à l'opposé de la facecam ; les moments sans version 16:9 sont retirés."""
+    _cleanup()
+    _settings(monkeypatch, compil_intro=True, compil_bumpers=True, compil_outro=True, compil_captions=True)
+    for k, v in {"INTRO_MIN": 3.0, "TITLE_MIN": 1.0, "COLD_SECONDS": 0.6, "BUMPER_SECONDS": 0.5, "BUMPER_LONG": 0.6,
+                 "OUTRO_SECONDS": 1.5}.items():
+        monkeypatch.setattr(compil, k, v)
+    monkeypatch.setattr(art.style, "twitch_avatar", lambda *a, **k: None)
+    from app.pipeline import llm
+    monkeypatch.setattr(llm, "caption", lambda text, title, timeout=180: f"Il vole un avion ({title[-6:]})")
+    lowers, corners = [], []
+    real_lower, real_corner = art.lower_third, art.corner
+    monkeypatch.setattr(art, "lower_third", lambda *a, **k: lowers.append((a, k)) or real_lower(*a, **k))
+    monkeypatch.setattr(art, "corner", lambda *a, **k: corners.append((a, k)) or real_corner(*a, **k))
+    cam_left_low = {"x": 0.02, "y": 0.62, "w": 0.24, "h": 0.34}
+    specs = []
+    for k, (name, views) in enumerate([("Ana", 50), ("Bob", 500), ("Cid", 200), ("Dan", 90), ("Eve", 5)]):
+        info = {} if name == "Eve" else {"wide": str(_wide_mp4(tmp_path / f"w{k}.mp4")), "cam": cam_left_low,
+                                          "wide_peak": 1.5}
+        specs.append((name, views, info))
+    ids = _shorts(tmp_path, specs, seconds=3)
+    vid = compil.make("clip", datetime(2026, 12, 2, 16, 0, tzinfo=PARIS))
+    with db.session() as s:
+        video = s.get(Video, vid)
+        clip = s.exec(select(Clip).where(Clip.video_id == vid)).first()
+        info = json.loads(s.get(ClipInfo, clip.id).data)
+    assert video.status == "compil_ready" and _size(video.path) == (1920, 1080)
+    assert ids[4] not in info["items"] and len(info["items"]) == 4  # Eve n'a pas de version 16:9 : retirée
+    assert len(lowers) == 4 and all(k["right"] for _, k in lowers)  # facecam en bas à gauche : bandeau à droite
+    assert {a[2] for a, _ in lowers} == {f"Il vole un avion (de {n})" for n in ("Ana", "Bob", "Cid", "Dan")}
+    assert any(k.get("text") == "À voir dans ce top" for _, k in corners)  # flashs de l'ouverture en 16:9 aussi
+    assert "#1 Il vole un avion (de Bob)" in clip.description  # légendes dans les chapitres
+    assert Path(video.path).with_name("thumb.jpg").is_file()
+    _cleanup()
+
+
+def test_moment_cut_around_the_peak(monkeypatch, tmp_path):
+    """Moment trop long : COMPIL_MOMENT_MAX secondes autour du moment fort, qui sert aussi aux flashs d'ouverture."""
+    _cleanup()
+    _settings(monkeypatch, compil_moment_max=4, compil_min=2)
+    monkeypatch.setattr(art.style, "twitch_avatar", lambda *a, **k: None)
+    _shorts(tmp_path, [("Ana", 50, {"wide": str(_wide_mp4(tmp_path / "w.mp4", 10)), "wide_peak": 8.0}),
+                       ("Bob", 40, {"wide": str(_wide_mp4(tmp_path / "v.mp4", 6))})], seconds=3)
+    sel = compil.pick("clip")
+    compil.prepare("clip", sel, tmp_path / "work")
+    ana, bob = sel
+    assert ana["wide"] and abs(ana["dur"] - 4) < 0.01 and abs(ana["ss"] - (8.0 - 4 * 0.55)) < 0.05
+    assert ana["ss"] <= compil.hot_start(ana) == 7.5
+    assert bob["wide"] and abs(bob["dur"] - 6) < 0.2 and bob["ss"] == 0.0  # 6 s < 4 + 3 : gardé en entier
+    _cleanup()
+
+
+def test_order_opens_strong_without_repeats():
+    """Ouverture sur le 4e meilleur (pas le plus faible), podium à la fin, jamais deux fois le même streamer."""
+    names = ["Ana", "Bob", "Cid", "Ana", "Ana", "Bob", "Dan", "Dan", "Eve"]
+    sel = [{"clip": Clip(id=i, video_id=1, group=str(i), start=0, end=1, score=1), "views": 100 - i,
+            "rank": 1 - i / 10, "streamer": n} for i, n in enumerate(names)]
+    out = compil.order("clip", sel)
+    ids = [x["clip"].id for x in out]
+    assert ids[0] == 3 and ids[-3:] == [2, 1, 0] and sorted(ids) == list(range(9))
+    who = [x["streamer"] for x in out]
+    assert all(a != b for a, b in zip(who, who[1:])), who
+
+
+def test_wide_master_and_old_shorts(monkeypatch, tmp_path):
+    """Version 16:9 rendue (sous-titres en bas), et pour un Short d'avant la refonte : le passage re-téléchargé."""
+    from app.pipeline import render, subtitles
+
+    src = _wide_mp4(tmp_path / "src.mp4", 4)
+    segs = [{"start": 0.5, "end": 2.5, "text": "il vole un avion", "words": [
+        {"word": " il", "start": 0.5, "end": 0.8}, {"word": " vole", "start": 0.8, "end": 1.2},
+        {"word": " un", "start": 1.2, "end": 1.4}, {"word": " avion", "start": 1.4, "end": 2.0}]}]
+    ass = subtitles.build_wide_ass(segs, [(0.5, 3.5)], "Montserrat")
+    assert "PlayResX: 1920" in ass and "AVION" in ass.upper()
+    out = render.render_wide(src, [(0.5, 3.5)], ass, tmp_path / "s_wide.mp4")
+    assert _size(out) == (1920, 1080) and 2.8 < compil.media.duration(out) < 3.3
+    _cleanup()
+    cfg = _settings(monkeypatch)
+    with db.session() as s:
+        v = Video(key="twitch:123", url="https://www.twitch.tv/videos/123", title="GTA 6 RP", status="done")
+        s.add(v)
+        s.commit()
+        c = Clip(video_id=v.id, group="old", start=100.0, end=103.0, score=1, title="Il vole un avion",
+                 path=str(_mp4(tmp_path / "old.mp4", 3)))
+        s.add(c)
+        s.commit()
+        s.add(ClipInfo(clip_id=c.id, data=json.dumps({"peak": 101.5})))
+        s.commit()
+        tj = cfg.videos_dir / str(v.id) / "transcript.json"
+        tj.parent.mkdir(parents=True, exist_ok=True)
+        tj.write_text(json.dumps([{**seg, "start": seg["start"] + 100, "end": seg["end"] + 100,
+                                   "words": [{**w, "start": w["start"] + 100, "end": w["end"] + 100}
+                                             for w in seg["words"]]} for seg in segs]))
+        x = {"clip": c, "video": v, "info": {"peak": 101.5}}
+    got = []
+    monkeypatch.setattr(compil, "fetch_section", lambda x, d: got.append(d) or _wide_mp4(tmp_path / "sec.mp4", 3))
+    assert compil.can_fetch(x)
+    wide = compil.ensure_wide(x, tmp_path / "work")
+    assert wide and wide.name == "old_wide.mp4" and _size(wide) == (1920, 1080) and got
+    with db.session() as s:
+        data = json.loads(s.get(ClipInfo, c.id).data)
+    assert data["wide"] == str(wide) and data["wide_peak"] == 1.5
+    live = {"clip": c, "video": Video(key="twitch-live:9", url="https://twitch.tv/ana", is_live=True), "info": {}}
+    assert not compil.can_fetch(live)  # live enregistré : rien à re-télécharger
     _cleanup()

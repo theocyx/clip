@@ -340,3 +340,70 @@ def _run(src: Path, start: float, end: float, ass_name: str, out: Path, codec: s
                     cuts, punch, bar, loud, extras)
     return subprocess.run(cmd, cwd=out.parent,
                           capture_output=True, text=True)
+
+
+# ---------- Version 16:9 plein écran (vidéo de la semaine) ----------
+
+WIDE_W, WIDE_H = 1920, 1080
+
+
+def wide_cmd(src: Path, pieces: list[tuple[float, float]], ass_name: str, out: Path, codec: str | None = None,
+             loud: dict | None = None) -> list[str]:
+    """Le moment tel qu'il était dans le live (16:9, facecam du streamer à sa place), blancs coupés comme le Short,
+    sans habillage de Short, sous-titres 16:9 en bas. Sert à la vidéo de la semaine (plein écran)."""
+    s = get_settings()
+    codec = resolve_codec(codec)
+    afilter = audio_filter(loud)
+    n = len(pieces)
+    if n > 1:
+        vf = "".join(f"[{i}:a]{piece_audio(a, b)}[pa{i}];" for i, (a, b) in enumerate(pieces))
+        vf += "".join(f"[{i}:v]{trim_video(a, b)}[pv{i}];" for i, (a, b) in enumerate(pieces))
+        vf += "".join(f"[pv{i}][pa{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=1[cv][ca];[cv]"
+    else:
+        vf = f"[0:v]{trim_video(*pieces[0])},"
+    vf += (f"scale={WIDE_W}:{WIDE_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+           f"pad={WIDE_W}:{WIDE_H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30")
+    if ass_name:
+        vf += f",ass={ass_name}"
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    if codec.endswith("_vaapi"):
+        cmd += ["-vaapi_device", s.vaapi_device or "/dev/dri/renderD128"]
+        vf += ",format=nv12,hwupload"
+    for a, b in pieces:
+        cmd += seek_args(src, a, b)
+    if n > 1:
+        cmd += ["-filter_complex", vf + f"[v];[ca]{loud_chain(afilter)}[a]", "-map", "[v]", "-map", "[a]"]
+    else:
+        cmd += ["-filter_complex", vf + "[v]", "-map", "[v]", "-map", "0:a:0?"]
+    cmd += video_args(codec)
+    cmd += AUDIO_ARGS + ([] if n > 1 else ["-af", f"{piece_audio(*pieces[0])},{loud_chain(afilter)}"])
+    cmd += ["-movflags", "+faststart", str(out)]
+    return cmd
+
+
+def render_wide(src: Path, pieces: list[tuple[float, float]], ass_text: str, out: Path) -> Path:
+    """Rend la version 16:9 (GPU si possible, sinon CPU). Lève RuntimeError si ffmpeg échoue."""
+    global _gpu_broken
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ass_name = ""
+    if ass_text:
+        ass_name = out.stem + ".ass"
+        (out.parent / ass_name).write_text(ass_text, encoding="utf-8")
+    codec = resolve_codec()
+    if codec.endswith("_vaapi") and _gpu_broken:
+        codec = "libx264"
+    loud = measure_loudness(src.resolve(), pieces)
+
+    def run(c: str):
+        return subprocess.run(wide_cmd(src.resolve(), pieces, ass_name, out.resolve(), c, loud), cwd=out.parent,
+                              capture_output=True, text=True)
+
+    proc = run(codec)
+    if proc.returncode != 0 and codec.endswith("_vaapi"):
+        _gpu_broken = True
+        proc = run("libx264")
+    if ass_name:
+        (out.parent / ass_name).unlink(missing_ok=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg (16:9) : {proc.stderr[-600:]}")
+    return out
