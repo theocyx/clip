@@ -13,9 +13,13 @@ from __future__ import annotations
 import json
 import logging
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
 
 import numpy as np
+from sqlalchemy import and_, func
+from sqlalchemy import select as sa_select
 from sqlmodel import col, select
 
 from . import db, notify
@@ -174,13 +178,53 @@ def interaction_rate(st: PostStat) -> float:
     return (st.likes + 2 * st.comments + 3 * st.shares) / max(st.views, 1)
 
 
+def latest_stats(post_ids) -> dict[int, PostStat]:
+    """{post_id: dernier relevé}. Ne lit que la dernière ligne de chaque publication : la table garde un relevé
+    toutes les quelques heures par vidéo (des dizaines de milliers de lignes), tout relire rendait Stats lente."""
+    ids = list(post_ids)
+    if not ids:
+        return {}
+    with db.session() as s:
+        last = (select(PostStat.post_id, func.max(PostStat.fetched_at).label("at"))
+                .where(col(PostStat.post_id).in_(ids)).group_by(PostStat.post_id).subquery())
+        rows = s.exec(select(PostStat).join(last, and_(PostStat.post_id == last.c.post_id,
+                                                       PostStat.fetched_at == last.c.at))
+                      .order_by(col(PostStat.id))).all()
+    return {st.post_id: st for st in rows}
+
+
+_rows_cache: ContextVar[dict | None] = ContextVar("learning_rows_cache", default=None)
+
+
+@contextmanager
+def reuse_rows():
+    """Le temps d'afficher une page (Stats) : les relevés à l'âge visé ne sont lus qu'une fois pour toutes les
+    mesures (performances, interactions, essais). Ailleurs, rien n'est gardé en mémoire."""
+    token = _rows_cache.set({})
+    try:
+        yield
+    finally:
+        _rows_cache.reset(token)
+
+
 def _rows_at_age() -> dict[str, list[tuple[int, PostStat]]]:
-    """{plateforme: [(clip_id, relevé à LEARN_AGE_HOURS)]} des Shorts publiés hors rafale."""
+    cache = _rows_cache.get()
+    if cache is not None:
+        if "rows" not in cache:
+            cache["rows"] = _read_rows_at_age()
+        return cache["rows"]
+    return _read_rows_at_age()
+
+
+def _read_rows_at_age() -> dict[str, list[tuple[int, PostStat]]]:
+    """{plateforme: [(clip_id, relevé à LEARN_AGE_HOURS)]} des Shorts publiés hors rafale.
+    Les relevés sont lus en lignes simples (lecture seule, mêmes attributs) : bien plus rapide que des objets ORM."""
     cfg = get_settings()
     with db.session() as s:
         posts = s.exec(select(Post).where(Post.status == "published", Post.published_at != None,  # noqa: E711
                                           col(Post.platform).in_(SHORTS))).all()
-        stats = s.exec(select(PostStat).where(col(PostStat.post_id).in_([p.id for p in posts]))).all()
+        table = PostStat.__table__
+        stats = s.exec(sa_select(table).where(table.c.post_id.in_([p.id for p in posts]))).all()
     by_post: dict[int, list[PostStat]] = {}
     for st in stats:
         by_post.setdefault(st.post_id, []).append(st)
@@ -415,14 +459,10 @@ def reviews() -> dict[int, dict]:
     with db.session() as s:
         posts = s.exec(select(Post).where(Post.status == "published", Post.published_at >= since,
                                           col(Post.platform).in_(SHORTS))).all()
-        stats = s.exec(select(PostStat).where(col(PostStat.post_id).in_([p.id for p in posts]))
-                       .order_by(col(PostStat.fetched_at))).all()
         infos = {i.clip_id: i.data for i in s.exec(select(ClipInfo).where(
             col(ClipInfo.clip_id).in_([p.clip_id for p in posts]))).all()}
         clips = {c.id: c for c in s.exec(select(Clip).where(col(Clip.id).in_([p.clip_id for p in posts]))).all()}
-    last: dict[int, PostStat] = {}
-    for st in stats:
-        last[st.post_id] = st
+    last = latest_stats(p.id for p in posts)
     gap = gaps(posts)
     age = lambda p: (now() - p.published_at).total_seconds() / 3600  # noqa: E731
     mature = [p for p in posts if p.id in last and age(p) >= cfg.review_age_hours]

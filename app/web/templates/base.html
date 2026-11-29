@@ -41,6 +41,12 @@ video{width:100%;aspect-ratio:9/16;background:#000;border-radius:8px}
 .stats{display:flex;gap:16px;flex-wrap:wrap}.stat{flex:1;min-width:140px}.stat b{font-size:28px;display:block}
 .sa-only{display:none}.standalone .sa-only{display:block}.standalone .reload{display:inline-block}
 .standalone.can-share .dl{display:none}
+/* barre de chargement : en plein écran, Safari n'affiche rien pendant qu'une page se prépare */
+.loadbar{position:fixed;top:0;left:0;right:0;height:3px;z-index:50;pointer-events:none;opacity:0;transition:opacity .2s}
+.loadbar i{display:block;height:100%;width:30%;background:var(--acc);border-radius:0 3px 3px 0;box-shadow:0 0 8px var(--acc)}
+.loading .loadbar{opacity:1}.loading .loadbar i{animation:load 8s cubic-bezier(.1,.6,.2,1) forwards}
+@keyframes load{from{width:8%}to{width:92%}}
+@media(max-width:700px){.loadbar{top:env(safe-area-inset-top)}}
 /* Téléphone : barre d'onglets en bas comme une appli, zones sûres de l'iPhone (encoche, barre d'accueil) */
 @media(max-width:700px){
   .top{position:sticky;top:0;z-index:20;gap:10px;background:var(--bg);
@@ -60,6 +66,7 @@ video{width:100%;aspect-ratio:9/16;background:#000;border-radius:8px}
   input[type=text],input[type=url],input[type=password]{min-width:0;width:100%;margin:3px 0;padding:10px 12px}
   input[type=number]{padding:8px 10px}
   .grid{grid-template-columns:1fr;gap:12px}
+  main{overflow-wrap:break-word}/* longues adresses (lien abonne-toi…) sans débordement */
   video{max-height:72vh}
   table:not(.list){display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
   table.list tr:has(th){display:none}
@@ -83,15 +90,29 @@ video{width:100%;aspect-ratio:9/16;background:#000;border-radius:8px}
 ] %}<a href="{{ href }}"{% if path == href or (href != '/' and path.startswith(href ~ '/')) %} class="on" aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icon|safe }}</svg>{{ label }}</a>{% endfor %}
 </nav>{% endblock %}
 <span class="sp"></span>
-<button type="button" class="sec reload" onclick="location.reload()" aria-label="Recharger la page">↻</button>
+<button type="button" class="sec reload" onclick="document.documentElement.classList.add('loading');location.reload()" aria-label="Recharger la page">↻</button>
 {% block logout %}<form class="inline" method="post" action="/logout"><button class="sec">Déconnexion</button></form>{% endblock %}</header>
 <main>{% block content %}{% endblock %}</main>
+<div class="loadbar" aria-hidden="true"><i></i></div>
 <script>
 (function () {
   // Ouvert depuis l'écran d'accueil (plein écran, sans barre Safari) ?
   var html = document.documentElement;
   if (navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)) html.classList.add('standalone');
   if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(function () {});
+  // Barre de chargement dès qu'on touche un onglet, un lien ou un bouton qui change de page
+  var timer;
+  function loading() { html.classList.add('loading'); clearTimeout(timer); timer = setTimeout(done, 20000); }
+  function done() { html.classList.remove('loading'); }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || e.defaultPrevented || a.target === '_blank' || a.hasAttribute('download') || e.metaKey || e.ctrlKey) return;
+    var u = new URL(a.href, location.href);
+    if (u.origin !== location.origin || /\/download$/.test(u.pathname) || (u.pathname === location.pathname && u.search === location.search && u.hash)) return;
+    loading();
+  });
+  document.addEventListener('submit', function (e) { if (!e.defaultPrevented) loading(); });
+  window.addEventListener('pageshow', done);  // retour arrière : la page revient du cache
   // Bouton « Enregistrer / partager » : feuille de partage de l'iPhone (Enregistrer la vidéo, TikTok, YouTube…)
   var canShare = false;
   try { canShare = !!(navigator.canShare && navigator.canShare({files: [new File([''], 'c.mp4', {type: 'video/mp4'})]})); } catch (e) {}

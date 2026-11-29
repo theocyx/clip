@@ -19,7 +19,7 @@ from sqlmodel import col, func, select
 from .. import compile as compil, curate, db, discovery, experiments, growth, gta6, health, interact, learning, \
     notify, platforms, worker
 from ..config import get_settings
-from ..models import Clip, DiscoverIgnore, Post, PostStat, Source, Video, now
+from ..models import Clip, DiscoverIgnore, Post, Source, Video, now
 from ..news import generate as news
 from ..pipeline import process, sources
 from ..publish import creds, tiktok, youtube
@@ -779,15 +779,17 @@ def style_file(name: str):
 
 @app.get("/stats")
 def stats_page(request: Request, refreshing: bool = False):
+    with learning.reuse_rows():  # relevés lus une seule fois pour toute la page
+        return _stats_page(request, refreshing)
+
+
+def _stats_page(request: Request, refreshing: bool):
     perf = learning.performances()
     with db.session() as s:
         posts = s.exec(select(Post).where(Post.status == "published").order_by(
             col(Post.published_at).desc()).limit(100)).all()
         clips = {c.id: c for c in s.exec(select(Clip).where(col(Clip.id).in_([p.clip_id for p in posts]))).all()}
-        last: dict[int, PostStat] = {}
-        for st in s.exec(select(PostStat).where(col(PostStat.post_id).in_([p.id for p in posts]))
-                         .order_by(col(PostStat.fetched_at))).all():
-            last[st.post_id] = st
+    last = learning.latest_stats(p.id for p in posts)
     revs = learning.reviews()
     rows = [{"post": p, "clip": clips.get(p.clip_id), "stat": last.get(p.id), "perf": perf.get(p.clip_id),
              "review": revs.get(p.id)} for p in posts]

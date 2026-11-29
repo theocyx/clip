@@ -107,14 +107,8 @@ def subscribe_line(kind: str = "clip") -> str:
 # ---------- performances par format ----------
 
 def _latest_stats(post_ids: list[int]) -> dict[int, PostStat]:
-    last: dict[int, PostStat] = {}
-    if not post_ids:
-        return last
-    with db.session() as s:
-        for st in s.exec(select(PostStat).where(col(PostStat.post_id).in_(post_ids))
-                         .order_by(col(PostStat.fetched_at))).all():
-            last[st.post_id] = st
-    return last
+    from . import learning
+    return learning.latest_stats(post_ids)
 
 
 def _posts(days: float, platforms_: tuple[str, ...] = ("youtube", LONG)) -> list[tuple[Post, str]]:

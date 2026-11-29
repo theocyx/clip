@@ -65,3 +65,59 @@ def test_tab_bar_marks_current_page():
     assert '<a href="/sources" class="on" aria-current="page">' in html
     assert '<a href="/" class="on"' not in html
     assert 'class="list"' in html
+
+
+def test_loading_bar_on_pages():
+    html = client.get("/login").text
+    assert 'class="loadbar"' in html and "classList.add('loading')" in html
+
+
+def test_latest_stats_keeps_last_reading_per_post():
+    from datetime import timedelta
+
+    from app import db, learning
+    from app.models import Clip, Post, PostStat, Video, now
+
+    t = now()
+    with db.session() as s:
+        v = Video(key="latest-test", url="u")
+        s.add(v)
+        s.commit()
+        c = Clip(video_id=v.id, group="latest-test", start=0, end=30)
+        s.add(c)
+        s.commit()
+        a, b, e = (Post(clip_id=c.id, platform="youtube") for _ in range(3))
+        s.add_all([a, b, e])
+        s.commit()
+        s.add_all([PostStat(post_id=a.id, fetched_at=t - timedelta(hours=5), views=1),
+                   PostStat(post_id=a.id, fetched_at=t - timedelta(hours=1), views=3),
+                   PostStat(post_id=a.id, fetched_at=t - timedelta(hours=3), views=2),  # ajouté après, plus ancien
+                   PostStat(post_id=b.id, fetched_at=t, views=7)])
+        s.commit()
+        ids = (a.id, b.id, e.id)
+    last = learning.latest_stats(ids)
+    assert {k: st.views for k, st in last.items()} == {ids[0]: 3, ids[1]: 7}
+    assert learning.latest_stats([]) == {}
+
+
+def test_reuse_rows_reads_once_per_page(monkeypatch):
+    from app import learning
+
+    calls = []
+    monkeypatch.setattr(learning, "_read_rows_at_age", lambda: calls.append(1) or {})
+    with learning.reuse_rows():
+        learning.performances()
+        learning.engagement()
+    assert len(calls) == 1
+    learning.performances()
+    learning.performances()
+    assert len(calls) == 3  # hors d'une page, toujours relu
+
+
+def test_stats_page_renders():
+    app.dependency_overrides[auth] = lambda: None
+    try:
+        r = client.get("/stats")
+    finally:
+        app.dependency_overrides.pop(auth, None)
+    assert r.status_code == 200 and '<a href="/stats" class="on"' in r.text
