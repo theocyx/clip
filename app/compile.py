@@ -121,6 +121,17 @@ OTHER_GAMES = re.compile(
     re.I)
 
 
+def gta6_released() -> datetime | None:
+    """Début de la sortie de GTA 6 (GTA6_DATE, heure de Paris, moins GTA6_HOURS_BEFORE), en UTC comme la base :
+    avant, les « moments GTA » ne sont que de l'attente (subathons, actus, autres jeux en attendant)."""
+    cfg = get_settings()
+    try:
+        d = datetime.fromisoformat(cfg.gta6_date).replace(tzinfo=ZoneInfo(cfg.timezone))
+    except (ValueError, TypeError):
+        return None
+    return (d - timedelta(hours=cfg.gta6_hours_before)).astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def is_gta(video_title: str, clip_title: str, info: dict) -> bool:
     """Moment GTA : GTA nommé dans le live ou le moment, et aucun autre jeu nommé dans le titre du moment ;
     un live qui annonce un autre jeu ne compte que si le moment lui-même parle de GTA."""
@@ -290,6 +301,7 @@ def candidates(kind: str, days: float) -> list[dict]:
     """Shorts YouTube de ce type publiés depuis `days` jours dont le fichier existe encore, les meilleurs d'abord."""
     since = now() - timedelta(days=days)
     used = used_clips(kind)
+    released = gta6_released()
     with db.session() as s:
         rows = s.exec(select(Post, Clip, Video).join(Clip, Clip.id == Post.clip_id).join(
             Video, Video.id == Clip.video_id).where(Post.platform == "youtube", Post.status == "published",
@@ -309,12 +321,15 @@ def candidates(kind: str, days: float) -> list[dict]:
             info = {}
         if growth.kind_of(info) != kind or clip.id in used or clip.group in seen:
             continue
-        if kind == "clip" and get_settings().compil_gta_only and not is_gta(video.title, clip.title, info):
+        src = srcs.get(video.source_id)
+        if kind == "clip" and get_settings().compil_gta_only and not (
+                src is not None  # un streamer suivi (pas une vidéo d'actu ou de tuto ajoutée à la main)
+                and (released is None or video.created_at >= released)  # du vrai jeu, pas l'attente de la sortie
+                and is_gta(video.title, clip.title, info)):
             continue
         if not clip.path or not Path(clip.path).is_file():
             continue
         seen.add(clip.group)
-        src = srcs.get(video.source_id)
         st = stats.get(post.id)
         out.append({"clip": clip, "video": video, "info": info, "views": st.views if st else 0, "stat": st,
                     "age_h": max(0.0, (now() - post.published_at).total_seconds() / 3600),
