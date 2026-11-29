@@ -91,6 +91,14 @@ def test_frequency_buttons(monkeypatch):
     assert compil.per_week() == 2
     page = client.get("/stats").text
     assert "2 fois par semaine" in page and "mercredi et dimanche à 18 h" in page and "Passer à 1 par semaine" in page
+    # « Monter maintenant » : la page dit que c'est pris en compte, puis pourquoi rien n'a été monté
+    client.post("/compil", data={"action": "now"}, follow_redirects=False)
+    assert "Vidéo demandée" in client.get("/stats").text
+    compil.run_once(datetime(2026, 12, 3, 10, 0, tzinfo=PARIS))  # aucun Short : rien à monter
+    page = client.get("/stats").text
+    assert "Vidéo demandée" not in page and "Pas de vidéo montée : pas assez de moments" in page
+    client.post("/compil", data={"action": "now"}, follow_redirects=False)
+    assert "Pas de vidéo montée" not in client.get("/stats").text
     _cleanup()
 
 

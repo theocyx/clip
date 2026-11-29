@@ -23,7 +23,7 @@ def _cleanup():
         for v in s.exec(select(Video)).all():
             s.delete(v)
         for k in (growth.MIX_KEY, growth.CHANNEL_KEY, growth.HIST_KEY, growth.SOURCES_KEY, compil.NOW_KEY,
-                  compil.ON_KEY, compil.FREQ_KEY):
+                  compil.ON_KEY, compil.FREQ_KEY, compil.MSG_KEY):
             row = s.get(Setting, k)
             if row:
                 s.delete(row)
