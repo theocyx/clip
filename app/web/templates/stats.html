@@ -53,6 +53,8 @@
   <h4>Vidéo de la semaine (compilation longue, heures de visionnage)</h4>
   <p><b>{{ compil.per_week }} fois par semaine</b>, chaque {{ compil.when }} : les meilleurs Shorts ({{ compil.kinds|join(', ') }}) en une vidéo 16:9 d'environ {{ compil.target_min }} min, montée l'après-midi. Ouverture avec les 3 meilleurs moments, compte à rebours du dernier au n° 1 avec une carte animée avant chaque moment, podium, {% if compil.voice %}voix off, {% endif %}carte de fin, chapitres, crédits des streamers, miniature « TOP » et titre testé. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
   {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.status == 'compiling' %} ({{ v.progress|round|int }} %){% endif %}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}
+  {% if compil.requested %}<p><b>Vidéo demandée</b> : {% if compil.busy %}elle démarre dès que le montage en cours est fini{% else %}le montage démarre dans moins d'une minute{% endif %}, l'avancement s'affiche ici (recharge la page).</p>{% endif %}
+  {% if compil.msg and not compil.requested %}<p class="err">{{ compil.msg }}</p>{% endif %}
   <form method="post" action="/compil" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
     <button name="action" value="now">Monter une vidéo maintenant</button>
     {% if compil.per_week >= 2 %}<button name="action" value="freq1" class="sec">Passer à 1 par semaine</button>{% else %}<button name="action" value="freq2" class="sec">Passer à 2 par semaine</button>{% endif %}

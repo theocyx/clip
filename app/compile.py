@@ -48,7 +48,7 @@ from .pipeline import media
 log = logging.getLogger(__name__)
 
 PREFIX = "compil:"
-ON_KEY, NOW_KEY, FREQ_KEY = "compil_on", "compil_now", "compil_per_week"
+ON_KEY, NOW_KEY, FREQ_KEY, MSG_KEY = "compil_on", "compil_now", "compil_per_week", "compil_msg"
 W, H = art.W, art.H
 FG_W = art.FG_W
 SIDE = art.SIDE
@@ -133,9 +133,25 @@ def is_gta(video_title: str, clip_title: str, info: dict) -> bool:
 
 
 def request_now(kind: str = "") -> None:
-    """Bouton « Monter maintenant » : une compilation de plus au prochain passage (≤ 5 min), mise en ligne dès
+    """Bouton « Monter maintenant » : une compilation de plus (démarrée dans les 15 s), mise en ligne dès
     qu'elle est prête, même si ce n'est pas le jour. Elle ne prend pas la place de celles du mercredi/dimanche."""
+    note(None)
     platforms._put(NOW_KEY, kind or (kinds() or ["clip"])[0])
+
+
+def note(text: str | None) -> None:
+    """Message affiché sur la page Statistiques (pourquoi « Monter maintenant » n'a rien donné…)."""
+    platforms._put(MSG_KEY, json.dumps({"at": now().isoformat(), "text": text}, ensure_ascii=False) if text else None)
+
+
+def last_note() -> str:
+    try:
+        data = json.loads(platforms._get(MSG_KEY) or "{}")
+        if data and now() - datetime.fromisoformat(data["at"]) < timedelta(days=1):
+            return data["text"]
+    except (ValueError, KeyError, TypeError):
+        pass
+    return ""
 
 
 def _local(at: datetime | None = None) -> datetime:
@@ -1297,6 +1313,10 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
                  growth.KINDS[kind], cfg.compil_min, int(cfg.compil_min_seconds))
         if not manual:
             platforms._put("compil_skip:" + key, now().isoformat())
+        else:
+            note(f"Pas de vidéo montée : pas assez de moments encore libres (il en faut {cfg.compil_min}, "
+                 f"{round(cfg.compil_min_seconds / 60)} min au total, pris dans les Shorts des "
+                 f"{round(cfg.compil_days * 2)} derniers jours et pas déjà dans une vidéo de la semaine).")
         return None
     with db.session() as s:
         v = Video(key=key, url="", title=f"Compilation {growth.KINDS[kind]}", status="compiling")
@@ -1316,6 +1336,8 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
         make_thumbnail(kind, kept, work / "thumb.jpg")
     except Exception as e:
         log.exception("Compilation %s impossible", growth.KINDS[kind])
+        if manual:
+            note(f"Montage raté : {str(e)[:200]}")
         with db.session() as s:
             v = s.get(Video, vid)
             v.status, v.error = "failed", str(e)[:500]
@@ -1445,17 +1467,20 @@ def status() -> dict:
         last = s.exec(select(Video).where(col(Video.key).startswith(PREFIX))
                       .order_by(col(Video.created_at).desc()).limit(4)).all()
     days = " et ".join(DAYS[d] for d in weekdays())
-    return {"on": enabled(), "per_week": per_week(), "days": days,
+    return {"on": enabled(), "per_week": per_week(), "days": days, "requested": bool(platforms._get(NOW_KEY)),
+            "busy": any(v.status == "compiling" for v in last), "msg": last_note(),
             "when": f"{days} à {cfg.compil_publish_hour % 24} h", "next": next_slot(_local() - timedelta(days=1)),
             "kinds": [growth.KINDS[k] for k in kinds()], "last": last,
             "target_min": round(cfg.compil_target_seconds / 60), "voice": cfg.compil_voice}
 
 
 def loop(stop: threading.Event) -> None:
-    stop.wait(120)  # laisse le reste démarrer
+    stop.wait(60)  # laisse le reste démarrer
     while not stop.is_set():
         try:
             run_once()
         except Exception:
             log.exception("Compilations en erreur")
-        stop.wait(300)
+        for _ in range(20):  # un passage toutes les 5 min, mais « Monter maintenant » part dans les 15 s
+            if stop.wait(15) or platforms._get(NOW_KEY):
+                break
