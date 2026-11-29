@@ -649,18 +649,38 @@ def list_clips(request: Request, vue: str = "manuel", sched: str = ""):
         elif vue == "manuel":  # les meilleurs d'abord
             shown.sort(key=lambda c: -c.score)
         shown = shown[:100]
-        texts = {}
+        texts, thumbs = {}, set()
         for c in shown:
+            if thumb_path(c):
+                thumbs.add(c.id)
             v = s.get(Video, c.video_id)
             desc, tags = worker.description(c, v)
             texts[c.id] = {"title": c.title, "desc": desc, "tiktok": worker.tiktok_caption(c, desc, tags),
                            "tags": " ".join("#" + t for t in tags)}
     return templates.TemplateResponse(request, "clips.html", {
         "clips": shown, "posts": by_clip, "state": state, "plan": pl, "vue": vue, "views": VIEWS,
-        "counts": counts, "texts": texts, "labels": platforms.LABELS, "gta6": gta6.active(),
+        "counts": counts, "texts": texts, "thumbs": thumbs, "labels": platforms.LABELS, "gta6": gta6.active(),
         "publish_hours": platforms.publish_hours(), "gap": worker.post_gap(), "gap_floor": get_settings().post_gap_floor,
         "daily_cap": get_settings().daily_cap, "quiet_hours": get_settings().quiet_hours, "sched": sched,
         "timezone": get_settings().timezone})
+
+
+def thumb_path(c: Clip) -> str:
+    """Miniature verticale dessinée du clip (style magazine), "" s'il n'y en a pas."""
+    p = worker.clip_data(c).get("thumb") or ""
+    return p if p and Path(p).exists() else ""
+
+
+@app.get("/clips/{cid}/thumb")
+def clip_thumb(cid: int):
+    """Miniature verticale, à poser à la main dans l'appli YouTube : l'API ne règle que la miniature 16:9,
+    le fil Shorts montre une image verticale que seule l'appli permet de choisir."""
+    with db.session() as s:
+        c = s.get(Clip, cid)
+    path = thumb_path(c) if c else ""
+    if not path:
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/jpeg", filename=f"miniature-{cid}.jpg")
 
 
 @app.get("/clips/{cid}/download")

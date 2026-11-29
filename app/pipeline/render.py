@@ -251,8 +251,8 @@ def build_cmd(src: Path, start: float, end: float, ass_name: str, out: Path, cod
     cuts : morceaux du clip gardés (blancs coupés), par défaut [(start, end)].
     punch : fenêtres de zoom (temps du clip final). bar : barre de progression en haut.
     loud : mesure du volume (measure_loudness) pour une normalisation en 2 passes.
-    extras : cartes PNG 1080 px de large (titre, message du chat, crédit…) [(chemin, y, début, fin)], centrées,
-    qui arrivent en glissant de quelques pixels vers le haut."""
+    extras : cartes PNG 1080 px de large (titre, message du chat, crédit…) [(chemin, y, début, fin[, glisse])],
+    centrées, qui arrivent en glissant de quelques pixels vers le haut (sauf glisse=False)."""
     s = get_settings()
     codec = resolve_codec(codec)
     afilter = audio_filter(loud)
@@ -279,9 +279,10 @@ def build_cmd(src: Path, start: float, end: float, ass_name: str, out: Path, cod
         enable = f":enable='lte(t,{overlay_seconds:.2f})'" if overlay_seconds > 0 else ""
         vf += f"[base];[base][{n}:v]overlay=0:{hook_y(cam, cam_height())}:format=auto{enable}"
     extras = [e for e in (extras or []) if e and e[0] and e[3] > e[2]]
-    for k, (_, y, t0, t1) in enumerate(extras):
+    for k, (_, y, t0, t1, *opt) in enumerate(extras):
         idx = n + (1 if overlay else 0) + k
-        ye = f"{int(y)}+36*max(0,1-(t-{t0:.2f})/{SLIDE})"
+        slide = opt[0] if opt else True  # 5e valeur facultative : False = posée sans glisser (1re image)
+        ye = f"{int(y)}+36*max(0,1-(t-{t0:.2f})/{SLIDE})" if slide else str(int(y))
         vf += (f"[x{k}];[x{k}][{idx}:v]overlay=x=(W-w)/2:y='{ye}':format=auto"
                f":enable='between(t,{t0:.2f},{t1:.2f})'")
     if bar and total > 0:

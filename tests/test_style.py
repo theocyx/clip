@@ -135,6 +135,44 @@ def test_dressing_places_title_chat_and_credit(monkeypatch, tmp_path):
     assert d.source == "« GTA 6 day one » (stream Tonton)" and d.source_from == s.title_seconds
 
 
+def test_wide_thumbnail_for_youtube(tmp_path):
+    game = Image.new("RGB", (1920, 1080), (40, 120, 60))
+    cam = Image.new("RGB", (480, 270), (200, 150, 120))
+    text = "Michou a leak le GP Explorer 4 ?!"
+    out = style.thumbnail_wide(game, cam, text, "GTA 6", tmp_path / "w.jpg")
+    im = Image.open(out)
+    assert im.size == (1280, 720)
+    accent = style.accent_for(text)
+    px = [im.getpixel((x, y)) for x in range(40, 700, 10) for y in range(150, 600, 8)]
+    assert any(sum(abs(a - b) for a, b in zip(p, accent)) < 40 for p in px)
+    assert style.thumbnail_wide(game, None, text, "", tmp_path / "w2.jpg").exists()
+
+
+def test_first_frame_card_does_not_slide(tmp_path):
+    png = tmp_path / "t.jpg"
+    Image.new("RGB", (1080, 1920)).save(png)
+    cmd = render.build_cmd(Path("in.mp4"), 0, 30, "c.ass", tmp_path / "o.mp4", "libx264",
+                           extras=[(str(png), 0, 0.0, 0.02, False), (str(png), 150, 0.0, 4.0)])
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "y='0':format=auto:enable='between(t,0.00,0.02)'" in graph
+    assert "y='150+36*max(0,1-(t-0.00)/0.2)'" in graph
+
+
+def test_tiktok_cover_is_first_frame_when_thumbnail_baked(monkeypatch):
+    from app import worker
+
+    got = {}
+    monkeypatch.setattr(worker.tiktok, "upload", lambda path, title, cover_ms=1000: got.update(cover=cover_ms) or "id")
+    monkeypatch.setattr(worker, "tiktok_caption", lambda c, d, t: "x")
+    clip = SimpleNamespace(id=1, path="c.mp4")
+    monkeypatch.setattr(worker, "clip_data", lambda c: {"thumb_frame0": True})
+    worker.PUBLISHERS["tiktok"](clip, "", [])
+    assert got["cover"] == 0
+    monkeypatch.setattr(worker, "clip_data", lambda c: {})
+    worker.PUBLISHERS["tiktok"](clip, "", [])
+    assert got["cover"] == 1000
+
+
 def test_thumbnail_sent_after_youtube_upload(monkeypatch, tmp_path):
     from app import worker
 
@@ -150,3 +188,19 @@ def test_thumbnail_sent_after_youtube_upload(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "_thumb_refused_at", 0.0)
     monkeypatch.setattr(worker, "clip_data", lambda c: {})
     assert worker.send_thumbnail(clip, "ghi") is False and calls == ["abc"]
+
+
+def test_wide_thumbnail_preferred_for_youtube(monkeypatch, tmp_path):
+    from app import worker
+
+    tall, wide = tmp_path / "t.jpg", tmp_path / "w.jpg"
+    tall.write_bytes(b"x")
+    wide.write_bytes(b"y")
+    sent = []
+    monkeypatch.setattr(worker, "_thumb_refused_at", 0.0)
+    monkeypatch.setattr(worker.youtube, "set_thumbnail", lambda vid, p: sent.append(p) or True)
+    monkeypatch.setattr(worker, "clip_data", lambda c: {"thumb": str(tall), "thumb_wide": str(wide)})
+    assert worker.send_thumbnail(SimpleNamespace(id=1), "abc")
+    monkeypatch.setattr(worker, "clip_data", lambda c: {"thumb": str(tall), "thumb_wide": str(tmp_path / "x.jpg")})
+    assert worker.send_thumbnail(SimpleNamespace(id=1), "abc")
+    assert sent == [str(wide), str(tall)]

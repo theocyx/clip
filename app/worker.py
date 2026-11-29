@@ -406,7 +406,8 @@ def process_loop():
 
 PUBLISHERS = {
     "youtube": lambda clip, desc, tags: youtube.upload(clip.path, youtube_title(clip.title, tags), desc, tags),
-    "tiktok": lambda clip, desc, tags: tiktok.upload(clip.path, tiktok_caption(clip, desc, tags)),
+    "tiktok": lambda clip, desc, tags: tiktok.upload(clip.path, tiktok_caption(clip, desc, tags),
+                                                     cover_ms=0 if clip_data(clip).get("thumb_frame0") else 1000),
 }
 
 
@@ -850,7 +851,9 @@ _thumb_refused_at = 0.0  # YouTube refuse les miniatures tant que la chaîne n'e
 def send_thumbnail(clip: Clip, remote: str) -> bool:
     """Miniature dessinée du Short (style magazine) envoyée après la mise en ligne. Jamais bloquant."""
     global _thumb_refused_at
-    path = clip_data(clip).get("thumb") or ""
+    info = clip_data(clip)
+    # la 16:9 : c'est la seule que YouTube affiche (recherche, page de la vidéo, suggestions)
+    path = next((p for p in (info.get("thumb_wide"), info.get("thumb")) if p and Path(p).exists()), "")
     if not (get_settings().short_thumbnail and remote and path and Path(path).exists()):
         return False
     if time.time() - _thumb_refused_at < 86400:
