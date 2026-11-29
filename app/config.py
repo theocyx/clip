@@ -108,10 +108,29 @@ class Settings(BaseSettings):
     max_posts_per_day: int = 100  # par plateforme (YouTube : 100 envois/jour), 0 = pas de limite (réglable aussi dans la page Clips)
     hashtags: str = "#shorts #clip #fr"
     # Qualité plutôt que quantité : une chaîne qui publie en rafale voit chaque Short beaucoup moins poussé.
-    post_gap_floor: int = 40  # écart minimum imposé entre deux envois, même si l'interface dit moins (0 = non)
-    # envois max par jour et par plateforme, quels que soient les autres réglages (0 = aucun). 10 : les clips GTA
-    # isolés font ~400 vues chacun depuis le 23/11 ; ce sont les rafales (100/jour) qui faisaient 0 vue
+    # écart minimum imposé entre deux envois, même si l'interface dit moins (0 = non). 30 min : reste loin des
+    # rafales (BURST_MINUTES=20) et laisse la place à 16 Shorts sur les ~8 h d'envoi de la journée
+    post_gap_floor: int = 30
+    # Rythme auto (PACE) : le plafond de Shorts par jour monte tant que chaque Short garde ses vues (mesurées à 24 h),
+    # redescend si elles baissent, et revient au plancher si elles s'effondrent (signe de spam pour YouTube)
+    pace: bool = True
+    pace_start: int = 12  # plafond de départ (10 avant, les vues tiennent : 46 à 929 par Short fin novembre)
+    pace_min: int = 8
+    pace_max: int = 16
+    pace_step: int = 2
+    pace_step_hours: float = 48  # au plus un changement tous les N h (le temps de mesurer le nouveau rythme)
+    pace_min_n: int = 8  # clips mesurés à 24 h nécessaires pour juger
+    pace_keep: float = 0.85  # vues ≥ 85 % de la référence : on peut monter
+    pace_drop: float = 0.75  # vues < 75 % : on redescend d'un cran
+    pace_crash: float = 0.5  # vues < 50 % : retour direct au plancher
+    pace_ref_days: float = 7  # référence = médiane des clips GTA des N derniers jours
+    # envois max par jour et par plateforme si PACE=false (0 = aucun). Les rafales (100/jour) faisaient 0 vue
     daily_cap: int = 10
+    # Pas deux fois de suite le même streamer : le prochain clip vient d'un autre streamer que les N derniers
+    # Shorts publiés, s'il vaut au moins DIVERSE_MIN_RATIO du meilleur (sinon le meilleur part quand même)
+    diverse_last: int = 2
+    diverse_min_ratio: float = 0.7
+    title_memory_days: float = 7  # un titre ne doit pas ressembler à un titre des N derniers jours
     spread_posts: bool = True  # répartit les envois restants du jour sur les heures qui restent
     quiet_hours: str = "1-8"  # jamais d'envoi à ces heures (heure de Paris), même en mode GTA 6. Vide = aucune
     publish_min_llm: float = 7  # clips notés sous ce score (sur 10) par l'IA : pas publiés automatiquement

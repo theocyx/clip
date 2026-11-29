@@ -121,7 +121,9 @@ def news_reason(clip: Clip, info: dict) -> str:
     return ""
 
 
-def published_titles(days: int = 3) -> list[str]:
+def published_titles(days: float | None = None) -> list[str]:
+    """Titres publiés ces TITLE_MEMORY_DAYS derniers jours : un nouveau titre ne doit ressembler à aucun."""
+    days = get_settings().title_memory_days if days is None else days
     with db.session() as s:
         rows = s.exec(select(Clip.title).join(Post, Post.clip_id == Clip.id).where(
             col(Post.status).in_(["published", "manual"]), Post.published_at >= now() - timedelta(days=days))).all()
