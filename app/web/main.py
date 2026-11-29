@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from sqlmodel import col, func, select
 
 from .. import compile as compil, curate, db, discovery, experiments, growth, gta6, health, interact, learning, \
-    notify, platforms, worker
+    notify, pace, platforms, worker
 from ..config import get_settings
 from ..models import Clip, DiscoverIgnore, Post, Source, Video, now
 from ..news import generate as news
@@ -661,7 +661,8 @@ def list_clips(request: Request, vue: str = "manuel", sched: str = ""):
         "clips": shown, "posts": by_clip, "state": state, "plan": pl, "vue": vue, "views": VIEWS,
         "counts": counts, "texts": texts, "thumbs": thumbs, "labels": platforms.LABELS, "gta6": gta6.active(),
         "publish_hours": platforms.publish_hours(), "gap": worker.post_gap(), "gap_floor": get_settings().post_gap_floor,
-        "daily_cap": get_settings().daily_cap, "quiet_hours": get_settings().quiet_hours, "sched": sched,
+        "daily_cap": worker.daily_cap(), "pace_on": get_settings().pace,
+        "quiet_hours": get_settings().quiet_hours, "sched": sched,
         "timezone": get_settings().timezone})
 
 
@@ -829,7 +830,7 @@ def _stats_page(request: Request, refreshing: bool):
         "kinds": growth.by_kind(),
         "mix": growth.mix(), "mix_on": get_settings().growth_mix, "mix_days": get_settings().mix_days,
         "compil": compil.status(), "sub_url": growth.subscribe_url(), "can_comment": youtube.can_comment(),
-        "comments_on": get_settings().first_comment, **interact.status()})
+        "comments_on": get_settings().first_comment, "pace": pace.status(), **interact.status()})
 
 
 @app.post("/compil")
@@ -861,7 +862,8 @@ def accounts(request: Request, notif: str = "", sched: str = ""):
         "accounts": accounts_status(), "yt_redirect": youtube.redirect_uri(), "tt_redirect": tiktok.redirect_uri(),
         "notify_on": notify.configured(), "notif": notif, "publish_hours": platforms.publish_hours(),
         "gap": worker.post_gap(), "gap_floor": get_settings().post_gap_floor,
-        "daily_cap": get_settings().daily_cap, "quiet_hours": get_settings().quiet_hours, "sched": sched,
+        "daily_cap": worker.daily_cap(), "pace_on": get_settings().pace,
+        "quiet_hours": get_settings().quiet_hours, "sched": sched,
         "platforms": platforms.status(),
         "timezone": s.timezone})
 

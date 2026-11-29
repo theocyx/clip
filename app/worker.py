@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlmodel import col, select
 
 from . import compile as compil, curate, db, discovery, growth, gta6, health, interact, learning, maintenance, notify, \
-    platforms
+    pace, platforms
 from .config import get_settings
 from .models import Clip, ClipInfo, Post, Source, Video, now
 from .news import generate as news
@@ -573,9 +573,14 @@ def post_limit(platform: str = "youtube") -> int:
     return _capped(limit)
 
 
+def daily_cap() -> int:
+    """Shorts max par jour : le rythme auto (monte tant que les vues tiennent), sinon DAILY_CAP. 0 = aucun."""
+    return pace.level()
+
+
 def _capped(limit: int) -> int:
-    """DAILY_CAP l'emporte : au-delà, chaque Short est moins poussé (la chaîne semble spammer)."""
-    cap = max(0, get_settings().daily_cap)
+    """Le plafond du jour l'emporte : au-delà, chaque Short est moins poussé (la chaîne semble spammer)."""
+    cap = daily_cap()
     if not cap:
         return limit
     return min(limit, cap) if limit else cap
@@ -715,28 +720,66 @@ def tier(post: Post, video: Video, boosts: dict) -> int:
     return 1 if boosts.get(growth.kind_of_key(video.key), 1.0) < WEAK_BOOST else 0
 
 
-def queue(s, platform: str) -> list[tuple[Post, Clip]]:
-    """Clips en attente dans l'ordre d'envoi : les suites d'un clip d'abord, puis les mieux classés
-    (la réserve et les formats qui ne marchent pas en dernier)."""
+def _queue_rows(s, platform: str) -> list[tuple[Post, Clip, Video, int, float]]:
+    """(envoi, clip, vidéo, palier, valeur) dans l'ordre d'envoi."""
     rows = s.exec(select(Post, Clip, Video).join(Clip, Clip.id == Post.clip_id).join(Video, Video.id == Clip.video_id)
                   .where(Post.platform == platform, Post.status == "pending", Clip.status == "ready")).all()
     at = now()
     boosts = growth.queue_boosts()
-    rows = sorted(rows, key=lambda r: (r[1].part <= 1, tier(r[0], r[2], boosts), -rank(r[1], r[2], at, boosts),
-                                       -r[1].id))
-    return [(post, clip) for post, clip, _ in rows]
+    out = [(p, c, v, tier(p, v, boosts), rank(c, v, at, boosts)) for p, c, v in rows]
+    return sorted(out, key=lambda r: (r[1].part <= 1, r[3], -r[4], -r[1].id))
+
+
+def queue(s, platform: str) -> list[tuple[Post, Clip]]:
+    """Clips en attente dans l'ordre d'envoi : les suites d'un clip d'abord, puis les mieux classés
+    (la réserve et les formats qui ne marchent pas en dernier)."""
+    return [(post, clip) for post, clip, *_ in _queue_rows(s, platform)]
+
+
+def streamer_of(video: Video) -> str:
+    """Qui est à l'écran : le streamer (source) d'un clip, sinon la vidéo ; le format pour actus / histoires."""
+    kind = growth.kind_of_key(video.key)
+    if kind != "clip":
+        return kind
+    return f"src:{video.source_id}" if video.source_id else f"vid:{video.id}"
+
+
+def recent_streamers(s, platform: str, n: int) -> set[str]:
+    """Streamers des n derniers Shorts publiés sur la plateforme."""
+    if n <= 0:
+        return set()
+    rows = s.exec(select(Video).join(Clip, Clip.video_id == Video.id).join(Post, Post.clip_id == Clip.id)
+                  .where(Post.platform == platform, Post.status == "published")
+                  .order_by(col(Post.published_at).desc()).limit(n)).all()
+    return {streamer_of(v) for v in rows}
 
 
 def next_post(s, platform: str) -> Post | None:
-    """Prochain envoi : les parties suivantes d'un clip passent en priorité, dans l'ordre."""
-    for post, clip in queue(s, platform):
+    """Prochain envoi : les parties suivantes d'un clip passent en priorité, dans l'ordre. Sinon le mieux classé,
+    sauf s'il montre le même streamer que les derniers Shorts et qu'un clip presque aussi bon (DIVERSE_MIN_RATIO)
+    d'un autre streamer attend : une chaîne qui enchaîne le même streamer paraît répétitive."""
+    cfg = get_settings()
+    ok = []
+    for post, clip, video, tr, value in _queue_rows(s, platform):
         if clip.part > 1:
             prev = s.exec(select(Post).join(Clip, Clip.id == Post.clip_id).where(
                 Clip.group == clip.group, Clip.part == clip.part - 1, Post.platform == platform)).first()
             if prev and prev.status not in ("published", "manual"):
                 continue
-        return post
-    return None
+            return post  # la suite d'un clip passe avant tout
+        ok.append((post, video, tr, value))
+    if not ok:
+        return None
+    best, _, best_tier, best_value = ok[0]
+    recent = recent_streamers(s, platform, cfg.diverse_last)
+    if not recent or streamer_of(ok[0][1]) not in recent:
+        return best
+    for post, video, tr, value in ok[1:]:
+        if tr != best_tier or value < cfg.diverse_min_ratio * best_value:
+            break  # la suite est triée : plus rien d'assez bon
+        if streamer_of(video) not in recent:
+            return post
+    return best
 
 
 def plan(s) -> dict[str, dict]:

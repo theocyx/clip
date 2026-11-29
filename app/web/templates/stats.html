@@ -43,6 +43,13 @@
   <p>Production du jour : <b>{{ mix.per_day.news }}</b> actu(s) et <b>{{ mix.per_day.story }}</b> histoire(s) par jour{% if mix.per_day.news == 0 or mix.per_day.story == 0 %} (0 = un essai tous les quelques jours seulement){% endif %}. Les clips GTA juste sous le seuil restent en réserve et partent quand la file serait vide.</p>
   {% else %}<p class="mut">Désactivé (GROWTH_MIX=false) : NEWS_PER_DAY / STORY_PER_DAY du .env s'appliquent.</p>{% endif %}
 
+  <h4>Rythme de publication</h4>
+  {% if pace.on %}
+  <p>Aujourd'hui : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues). Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
+  <p class="mut">À ce rythme depuis le {{ pace.since }}{% if pace.ref %} · référence : {{ pace.ref|round|int }} vues à 24 h par clip GTA{% endif %}{% if pace.reason %} · dernier point : {{ pace.reason }}{% endif %}.</p>
+  {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
+  {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}
+
   <h4>Compilations longues (heures de visionnage)</h4>
   <p>Chaque {{ compil.when }} : les Shorts les plus vus de la semaine ({{ compil.kinds|join(', ') }}) remontés en une vidéo 16:9 de 5 à 15 min, avec chapitres et crédits, publiée comme une vidéo normale. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
   {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}

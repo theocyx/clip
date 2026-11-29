@@ -604,6 +604,11 @@ def run(force: bool = False) -> dict:
         growth.run()  # abonnés de la chaîne relevés, format qui marche le mieux mis en avant
     except Exception:
         log.exception("Suivi de la croissance échoué")
+    try:
+        from . import pace
+        pace.update()  # plus de Shorts par jour tant que les vues tiennent, moins si elles baissent
+    except Exception:
+        log.exception("Rythme de publication non recalculé")
     res = learn(force)
     try:
         notify_reviews()

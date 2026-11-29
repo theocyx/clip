@@ -343,21 +343,27 @@ def caption_question(question: str) -> str:
     return f"💬 {q} Réponds en commentaire 👇" if q else ""
 
 
-def recent_titles(days: int = 3, limit: int = 40) -> list[str]:
-    """Titres des clips récents (sans « (partie x/y) »), pour ne pas les répéter."""
-    from sqlmodel import select
+def recent_titles(days: int = 3, limit: int = 60) -> list[str]:
+    """Titres à ne pas répéter (sans « (partie x/y) ») : ceux publiés ces TITLE_MEMORY_DAYS derniers jours
+    (ce que les abonnés ont vu), puis ceux des clips montés récemment."""
+    from sqlmodel import col, select
 
     from .. import db
-    from ..models import Clip, now
+    from ..config import get_settings
+    from ..models import Clip, Post, now
 
     try:
         with db.session() as s:
+            pub = s.exec(select(Clip.title).join(Post, Post.clip_id == Clip.id).where(
+                col(Post.status).in_(["published", "manual"]),
+                Post.published_at >= now() - timedelta(days=get_settings().title_memory_days))
+                .order_by(col(Post.published_at).desc()).limit(200)).all()
             rows = s.exec(select(Clip.title).where(Clip.created_at >= now() - timedelta(days=days))
                           .order_by(Clip.id.desc()).limit(limit)).all()
     except Exception:
         return []
     out = []
-    for t in rows:
+    for t in list(pub) + list(rows):
         t = re.sub(r"\s*\(partie \d+/\d+\)$", "", t or "").strip()
         if t and t not in out:
             out.append(t)
