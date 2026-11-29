@@ -268,7 +268,8 @@ def test_weekly_compilation(monkeypatch, tmp_path):
     cfg = get_settings()
     for k, v in {"compil": True, "compil_min": 3, "compil_min_seconds": 3, "compil_max": 5, "compil_days": 7,
                  "compil_day": 6, "compil_hour": 18, "compil_per_streamer": 0, "compil_intro": False,
-                 "compil_bumpers": False, "compil_outro": False, "compil_voice": False}.items():
+                 "compil_bumpers": False, "compil_outro": False, "compil_voice": False,
+                 "compil_wide_only": False}.items():
         monkeypatch.setattr(cfg, k, v)
     sunday = datetime(2026, 11, 29, 18, 30, tzinfo=ZoneInfo("Europe/Paris"))
     with db.session() as s:

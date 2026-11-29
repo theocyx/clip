@@ -31,6 +31,9 @@ import shutil
 import statistics
 import subprocess
 import threading
+import time
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -358,11 +361,25 @@ def pick(kind: str) -> list[dict]:
         for x in cands:
             x["has_wide"] = bool(wide_file(x)) or source_file(x) is not None or can_fetch(x)
         wide = [x for x in cands if x["has_wide"]]
-        for group in ((wide, cands) if cfg.compil_wide_only else (cands,)):
-            sel = select_items(group)  # plein écran d'abord ; Shorts au centre seulement s'il en manque
-            if len(sel) >= cfg.compil_min and sum(x["duration"] for x in sel) >= cfg.compil_min_seconds:
-                return sel
+        _shortage.update(wide=len(wide), need=cfg.compil_min)
+        # COMPIL_WIDE_ONLY : que des moments en plein écran 16:9, jamais de Short vertical au centre
+        sel = select_items(wide if strict_wide(kind) else cands)
+        if enough(sel):
+            return sel
     return []
+
+
+_shortage: dict = {}  # moments en 16:9 disponibles au dernier choix (message sur la page Statistiques)
+
+
+def strict_wide(kind: str) -> bool:
+    cfg = get_settings()
+    return kind == "clip" and cfg.compil_wide_only and cfg.wide_master
+
+
+def enough(sel: list[dict]) -> bool:
+    cfg = get_settings()
+    return len(sel) >= cfg.compil_min and sum(x["duration"] for x in sel) >= cfg.compil_min_seconds
 
 
 def wide_file(x: dict) -> Path | None:
@@ -377,37 +394,122 @@ def source_file(x: dict) -> Path | None:
     return Path(p) if p and Path(p).is_file() else None
 
 
+FETCH_TIMEOUT = 240  # s au plus pour un passage (sinon abandon : le moment est remplacé)
+FETCH_BUDGET = 20 * 60  # s au plus de téléchargements par compilation
+
+
 def can_fetch(x: dict) -> bool:
-    """Le passage peut être re-téléchargé (VOD Twitch / vidéo YouTube encore en ligne ; pas un live enregistré)."""
+    """Le passage peut être re-téléchargé (VOD Twitch / vidéo YouTube encore en ligne ; pas un live enregistré,
+    ni un passage déjà raté : VOD effacée, réservée aux abonnés…)."""
     v = x["video"]
     return (get_settings().wide_master and bool(getattr(v, "url", "")) and not getattr(v, "is_live", False)
-            and "-live:" not in getattr(v, "key", "") and getattr(v, "key", "").split(":")[0] in ("twitch", "youtube"))
+            and "-live:" not in getattr(v, "key", "") and getattr(v, "key", "").split(":")[0] in ("twitch", "youtube")
+            and not x["info"].get("wide_fail"))
+
+
+def stream_urls(url: str) -> list[str]:
+    """Adresses directes du flux (une seule pour Twitch, image + son pour YouTube)."""
+    from .pipeline import sources
+
+    r = _run(["yt-dlp", "-g", "--no-warnings", "-f", sources.FORMAT, url], timeout=90)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "").strip()[-300:] or "yt-dlp -g a échoué")
+    urls = [u for u in r.stdout.split() if "://" in u]
+    if not urls:
+        raise RuntimeError("aucun flux")
+    return urls[:2]
+
+
+def _http_get(url: str, timeout: float = 30) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def hls_parts(url: str, a: float, b: float, depth: int = 0) -> tuple[list[str], str | None, float]:
+    """Segments d'une VOD HLS (Twitch) qui couvrent [a, b], segment d'init fMP4 éventuel, et l'instant où commence
+    le 1er segment gardé. On ne lit que la liste : aucun segment avant le passage n'est téléchargé."""
+    text = _http_get(url).decode("utf-8", "replace")
+    lines = [ln.strip() for ln in text.splitlines()]
+    if "#EXT-X-STREAM-INF" in text and depth < 2:  # liste des qualités : la première (la meilleure)
+        for ln in lines:
+            if ln and not ln.startswith("#"):
+                return hls_parts(urllib.parse.urljoin(url, ln), a, b, depth + 1)
+    t, d, init, picked, first = 0.0, None, None, [], None
+    for ln in lines:
+        if ln.startswith("#EXT-X-MAP:"):
+            m = re.search(r'URI="([^"]+)"', ln)
+            init = urllib.parse.urljoin(url, m.group(1)) if m else None
+        elif ln.startswith("#EXTINF:"):
+            d = float(ln[8:].split(",")[0])
+        elif ln and not ln.startswith("#") and d is not None:
+            if t + d > a - 0.5 and t < b + 0.5:
+                picked.append(urllib.parse.urljoin(url, ln))
+                first = t if first is None else first
+            t += d
+            d = None
+            if picked and t > b + 0.5:
+                break
+    return picked, init, first or 0.0
 
 
 def fetch_section(x: dict, out_dir: Path) -> Path | None:
-    """Télécharge seulement le passage du moment dans la vidéo d'origine (la source est effacée après le rendu)."""
-    from .pipeline import sources
-
+    """Télécharge seulement le passage du moment dans la vidéo d'origine (la source est effacée après le rendu).
+    VOD Twitch (HLS) : seuls les segments du passage sont récupérés (ffmpeg -ss relisait toute la VOD depuis le
+    début) ; YouTube : ffmpeg se place directement au bon endroit. FETCH_TIMEOUT s au plus, fichier vérifié.
+    None si raté (le moment est alors remplacé)."""
     if not can_fetch(x):
         return None
     clip = x["clip"]
+    dur = clip.end - clip.start
     out_dir.mkdir(parents=True, exist_ok=True)
-    for p in out_dir.glob("section.*"):
-        p.unlink(missing_ok=True)
-    cmd = ["yt-dlp", "--no-part", "--no-progress", "-f", sources.FORMAT,
-           "--download-sections", f"*{clip.start:.2f}-{clip.end:.2f}", "--force-keyframes-at-cuts",
-           "--merge-output-format", "mp4", "--retries", "5", "--fragment-retries", "20",
-           "-o", str(out_dir / "section.%(ext)s"), x["video"].url]
+    out = out_dir / "section.mp4"
+    out.unlink(missing_ok=True)
+    deadline = time.monotonic() + FETCH_TIMEOUT
     try:
-        r = _run(cmd, timeout=900)
-    except (subprocess.TimeoutExpired, OSError) as e:
+        urls = stream_urls(x["video"].url)
+        enc = ["-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", "-b:a", "192k", "-ar", "48000", str(out)]
+        if ".m3u8" in urls[0].split("?")[0]:
+            parts, init, first = hls_parts(urls[0], clip.start, clip.end)
+            if not parts or len(parts) > 60:
+                raise RuntimeError(f"passage introuvable dans la VOD ({len(parts)} segments)")
+            joined = out_dir / ("joined.mp4" if init else "joined.ts")
+            with open(joined, "wb") as f:
+                for u in ([init] if init else []) + parts:
+                    left = deadline - time.monotonic()
+                    if left <= 5:
+                        raise RuntimeError("trop lent")
+                    f.write(_http_get(u, timeout=min(30, left)))
+            cmd = ["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, clip.start - first):.3f}", "-i", str(joined),
+                   "-map", "0:v:0", "-map", "0:a:0?", *enc]
+        else:
+            inputs: list[str] = []
+            for u in urls:
+                inputs += ["-rw_timeout", "20000000", "-ss", f"{clip.start:.3f}", "-i", u]
+            cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-map", "0:v:0", "-map", f"{len(urls) - 1}:a:0?", *enc]
+        r = _run(cmd, timeout=max(10.0, deadline - time.monotonic()))
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or "").strip()[-300:] or "ffmpeg a échoué")
+        got = media.duration(out) if out.is_file() and out.stat().st_size > 20_000 else 0
+        if not got or got < 0.8 * dur:
+            raise RuntimeError(f"passage incomplet ({got or 0:.0f} s sur {dur:.0f} s)")
+        return out
+    except (subprocess.TimeoutExpired, OSError, ValueError, RuntimeError) as e:
         log.warning("Passage de « %s » non téléchargé : %s", clip.title, e)
+        out.unlink(missing_ok=True)
         return None
-    files = [p for p in out_dir.glob("section.*") if p.suffix not in (".part", ".ytdl", ".json")]
-    if r.returncode != 0 or not files:
-        log.warning("Passage de « %s » non téléchargé : %s", clip.title, (r.stderr or "")[-300:])
-        return None
-    return max(files, key=lambda p: p.stat().st_size)
+
+
+def mark_wide_fail(x: dict) -> None:
+    """Passage impossible à re-télécharger : on ne le retente plus (ni dans ce montage, ni dans les suivants)."""
+    x["info"]["wide_fail"] = now().isoformat()
+    with db.session() as s:
+        row = s.get(ClipInfo, x["clip"].id)
+        data = json.loads(row.data) if row else {}
+        data["wide_fail"] = x["info"]["wide_fail"]
+        s.merge(ClipInfo(clip_id=x["clip"].id, data=json.dumps(data, ensure_ascii=False)))
+        s.commit()
 
 
 def ensure_wide(x: dict, work: Path | None = None) -> Path | None:
@@ -415,8 +517,9 @@ def ensure_wide(x: dict, work: Path | None = None) -> Path | None:
     passage re-téléchargé (Shorts rendus avant la version 16:9). None si impossible : le Short servira."""
     have = wide_file(x)
     cfg = get_settings()
-    if have or not cfg.wide_master or not x["clip"].path:
+    if have or x.get("wide_tried") or not cfg.wide_master or not x["clip"].path:
         return have
+    x["wide_tried"] = True  # une seule tentative par montage
     from .pipeline import render as prender, subtitles
 
     clip = x["clip"]
@@ -424,11 +527,17 @@ def ensure_wide(x: dict, work: Path | None = None) -> Path | None:
     src, cut = source_file(x), pieces
     tmp = None
     if src is None:
+        if not can_fetch(x) or not budget_left(x):
+            return None
         tmp = (work or Path(clip.path).parent) / f"section_{clip.id}"
+        started = time.monotonic()
         src = fetch_section(x, tmp)
+        _spent[0] += time.monotonic() - started
         cut = [(0.0, clip.end - clip.start)]
-    if src is None:
-        return None
+        if src is None:
+            shutil.rmtree(tmp, ignore_errors=True)
+            mark_wide_fail(x)
+            return None
     ass = ""
     try:
         if cfg.wide_subtitles:
@@ -460,22 +569,47 @@ def ensure_wide(x: dict, work: Path | None = None) -> Path | None:
     return out
 
 
+_spent = [0.0]  # secondes de téléchargement de passages dans le montage en cours
+
+
+def budget_left(x: dict) -> bool:
+    if _spent[0] < FETCH_BUDGET:
+        return True
+    log.info("Compilation : plus de temps pour re-télécharger « %s » (le moment est remplacé)", x["clip"].title)
+    return False
+
+
 def widen(kind: str, sel: list[dict], work: Path, progress: Callable[[float], None] | None = None) -> list[dict]:
-    """Prépare la version 16:9 de chaque moment choisi. COMPIL_WIDE_ONLY : ceux qui n'en ont pas sont retirés
-    (s'il en reste assez), pour ne plus jamais mélanger plein écran et Short vertical au centre."""
-    if kind != "clip" or not get_settings().wide_master:
-        return sel
-    cfg = get_settings()
+    """Prépare la version 16:9 de chaque moment choisi (une seule tentative chacun) ; renvoie ceux qui l'ont."""
     for k, x in enumerate(sel):
         x["has_wide"] = ensure_wide(x, work) is not None
         if progress:
             progress(100 * (k + 1) / len(sel))
-    wide = [x for x in sel if x["has_wide"]]
-    if (cfg.compil_wide_only and len(wide) < len(sel) and len(wide) >= cfg.compil_min
-            and sum(x["duration"] for x in wide) >= cfg.compil_min_seconds):
-        log.info("Compilation : %d moment(s) sans version 16:9 retiré(s)", len(sel) - len(wide))
-        return wide
-    return sel
+    return [x for x in sel if x["has_wide"]]
+
+
+def wide_selection(kind: str, sel: list[dict], work: Path,
+                   progress: Callable[[float], None] | None = None) -> list[dict]:
+    """Moments choisis, chacun avec sa version 16:9. Un moment dont le passage n'a pas pu être re-téléchargé est
+    remplacé par le suivant au classement (3 tours au plus). COMPIL_WIDE_ONLY : [] s'il n'en reste pas assez
+    (pas de vidéo plutôt qu'une vidéo de Shorts verticaux au centre)."""
+    if kind != "clip" or not get_settings().wide_master:
+        return sel
+    _spent[0] = 0.0
+    best: list[dict] = []
+    for _ in range(3):
+        wide = widen(kind, sel, work, progress)
+        if len(wide) == len(sel) or not strict_wide(kind):
+            return sel
+        best = wide
+        again = pick(kind)  # les passages ratés ne comptent plus parmi les moments en 16:9
+        if not again or {x["clip"].id for x in again} == {x["clip"].id for x in sel}:
+            break
+        tried = {x["clip"].id: x for x in sel}
+        sel = [tried.get(x["clip"].id, x) for x in again]
+    if len(best) < len(sel):
+        log.info("Compilation : %d moment(s) sans version 16:9 retiré(s)", len(sel) - len(best))
+    return best if enough(best) else []
 
 
 def order(kind: str, sel: list[dict]) -> list[dict]:
@@ -1048,7 +1182,7 @@ def prepare(kind: str, items: list[dict], work: Path) -> None:
     if kind == "clip":
         captions(items)
     for i, x in enumerate(items):
-        wide = ensure_wide(x, work) if kind == "clip" else None
+        wide = ensure_wide(x, work) if kind == "clip" else None  # déjà tenté : pas de 2e essai
         if wide:
             src, ss0 = wide, 0.0
         else:
@@ -1307,6 +1441,8 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
     if exists(key):
         return None
     sel = pick(kind)
+    if not sel and strict_wide(kind):
+        return no_wide(kind, key, at, manual)
     if not sel:
         cfg = get_settings()
         log.info("Compilation %s : pas assez de Shorts encore disponibles (il en faut %d, %d s au total)",
@@ -1326,7 +1462,14 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
     work = get_settings().clips_dir / f"compil_{vid}"
     try:
         work.mkdir(parents=True, exist_ok=True)
-        items = order(kind, widen(kind, sel, work, progress=lambda p: _progress(vid, 0.3 * p)))
+        chosen = wide_selection(kind, sel, work, progress=lambda p: _progress(vid, 0.3 * p))
+        if not chosen:
+            shutil.rmtree(work, ignore_errors=True)
+            with db.session() as s:
+                s.delete(s.get(Video, vid))
+                s.commit()
+            return no_wide(kind, key, at, manual)
+        items = order(kind, chosen)
         path, starts, kept, intro = render(kind, items, work, HEADERS.get(kind, ""), at,
                                            progress=lambda p: _progress(vid, 30 + 0.7 * p))
         hours = live_hours(get_settings().compil_days) if kind == "clip" else 0.0
@@ -1361,6 +1504,21 @@ def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | N
     log.info("Compilation %s montée : %s (%d Shorts, %s), mise en ligne %s", growth.KINDS[kind], title, len(kept),
              stamp(dur), "dès que possible" if manual else f"à {get_settings().compil_publish_hour % 24} h")
     return vid
+
+
+def no_wide(kind: str, key: str, at: datetime | None, manual: bool) -> None:
+    """Pas assez de moments en plein écran 16:9 : pas de vidéo (les Shorts rendus depuis la refonte du 29/11 ont
+    leur version 16:9, il y en aura assez d'ici quelques jours). Le créneau du jour est retenté jusqu'à 22 h."""
+    cfg = get_settings()
+    have = _shortage.get("wide", 0)
+    msg = (f"Pas de vidéo montée : pas encore assez de moments en plein écran 16:9 ({have} disponibles, il en faut "
+           f"{cfg.compil_min} et {round(cfg.compil_min_seconds / 60)} min au total). Les Shorts faits depuis la "
+           "refonte du 29/11 ont leur version 16:9 : il y en aura assez d'ici quelques jours.")
+    log.info("Compilation %s : %s", growth.KINDS[kind], msg)
+    note(msg)
+    if not manual and _local(at).hour >= 22:
+        platforms._put("compil_skip:" + key, now().isoformat())
+    return None
 
 
 def publish(video_id: int) -> bool:
