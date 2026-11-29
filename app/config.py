@@ -344,12 +344,25 @@ class Settings(BaseSettings):
     # Compilations longues hebdomadaires (app/compile.py) : les seules vidéos qui font des heures de visionnage
     compil: bool = True  # réglable aussi depuis la page Statistiques
     compil_kinds: str = "clip"  # clip (meilleurs moments GTA), story (histoires), news, séparés par des virgules
+    compil_gta_only: bool = True  # que des moments GTA (ni actus, ni histoires, ni autre jeu), COMPIL_KINDS ignoré
+    compil_per_week: int = 2  # « vidéo de la semaine » 1 ou 2 fois par semaine (réglable sur la page Statistiques)
     compil_day: int = 6  # jour de publication (0 = lundi … 6 = dimanche)
-    compil_hour: int = 18  # heure de Paris à partir de laquelle la compilation est montée puis publiée
-    compil_days: float = 7  # meilleurs Shorts des N derniers jours
+    compil_day2: int = 2  # 2e jour quand il y en a 2 par semaine (2 = mercredi)
+    compil_hour: int = 15  # heure de Paris à partir de laquelle la compilation est montée (~15-30 min)
+    compil_publish_hour: int = 18  # heure de mise en ligne (le soir : meilleures heures de la chaîne)
+    compil_days: float = 7  # meilleurs Shorts des N derniers jours (jamais deux fois le même)
     compil_max: int = 20  # Shorts au plus dans une compilation (~45 s chacun : 8 min et plus = pubs au milieu)
+    compil_target_seconds: float = 660  # durée visée (~11 min : assez pour les pubs au milieu, sans remplissage)
+    compil_per_streamer: int = 3  # moments d'un même streamer au plus (variété), levé s'il n'y a pas assez
     compil_min: int = 6  # en dessous, pas de compilation cette semaine
     compil_min_seconds: float = 300  # 5 min au moins (sous 3 min, YouTube la prendrait pour un Short)
+    compil_intro: bool = True  # ouverture : 3 flashs des meilleurs moments puis carte titre animée
+    compil_outro: bool = True  # carte de fin (préféré en commentaire, abonnement, prochain TOP, merci aux streamers)
+    compil_bumpers: bool = True  # carte « #7 » animée avant chaque moment
+    compil_voice: bool = True  # voix off (Edge, voix locale Piper en secours) : intro, numéros, podium, fin
+    compil_edge_voice: str = ""  # voix Edge de la voix off (vide = NEWS_EDGE_VOICE)
+    compil_music: bool = True  # musique (data/music) sous l'ouverture et la fin
+    compil_loudnorm: bool = True  # son mis au même niveau d'un moment à l'autre (-14 LUFS, norme YouTube)
     compil_category: str = "20"  # 20 = Gaming (histoires : 24 = Divertissement)
 
     @property

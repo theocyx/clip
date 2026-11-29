@@ -835,13 +835,15 @@ def _stats_page(request: Request, refreshing: bool):
 
 @app.post("/compil")
 def compil_settings(action: str = Form(...)):
-    """Compilations longues : on / off, ou celle de la semaine tout de suite."""
+    """Vidéo de la semaine : on / off, 1 ou 2 par semaine, ou une tout de suite."""
     if action == "on":
         compil.set_enabled(True)
     elif action == "off":
         compil.set_enabled(False)
     elif action == "now":
         compil.request_now()
+    elif action in ("freq1", "freq2"):
+        compil.set_per_week(int(action[-1]))
     else:
         raise HTTPException(400, "Action inconnue")
     return back("/stats")

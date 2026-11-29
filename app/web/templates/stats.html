@@ -50,11 +50,12 @@
   {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
   {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}
 
-  <h4>Compilations longues (heures de visionnage)</h4>
-  <p>Chaque {{ compil.when }} : les Shorts les plus vus de la semaine ({{ compil.kinds|join(', ') }}) remontés en une vidéo 16:9 de 5 à 15 min, avec chapitres et crédits, publiée comme une vidéo normale. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
-  {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}
+  <h4>Vidéo de la semaine (compilation longue, heures de visionnage)</h4>
+  <p><b>{{ compil.per_week }} fois par semaine</b>, chaque {{ compil.when }} : les meilleurs Shorts ({{ compil.kinds|join(', ') }}) en une vidéo 16:9 d'environ {{ compil.target_min }} min, montée l'après-midi. Ouverture avec les 3 meilleurs moments, compte à rebours du dernier au n° 1 avec une carte animée avant chaque moment, podium, {% if compil.voice %}voix off, {% endif %}carte de fin, chapitres, crédits des streamers, miniature « TOP » et titre testé. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
+  {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.status == 'compiling' %} ({{ v.progress|round|int }} %){% endif %}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}
   <form method="post" action="/compil" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-    <button name="action" value="now">Monter la compilation maintenant</button>
+    <button name="action" value="now">Monter une vidéo maintenant</button>
+    {% if compil.per_week >= 2 %}<button name="action" value="freq1" class="sec">Passer à 1 par semaine</button>{% else %}<button name="action" value="freq2" class="sec">Passer à 2 par semaine</button>{% endif %}
     {% if compil.on %}<button name="action" value="off" class="sec">Mettre en pause</button>{% else %}<button name="action" value="on">Réactiver</button>{% endif %}
   </form>
 </div>

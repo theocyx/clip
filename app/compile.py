@@ -1,10 +1,22 @@
-"""Compilations longues hebdomadaires : « TOP 15 des meilleurs moments GTA 6 de la semaine ».
+"""« Vidéo de la semaine » : compilation longue 16:9 « TOP 15 des moments les plus fous de GTA 6 ».
 
 Pourquoi : les Shorts ne comptent pas dans les 4000 heures de visionnage exigées pour la monétisation, seules les
-vidéos longues comptent. Chaque semaine (COMPIL_DAY / COMPIL_HOUR), les Shorts qui ont fait le plus de vues sont
-remontés en une vidéo 16:9 de 5 à 15 min (clip vertical au centre sur un fond flouté, numéro et titre sur les
-côtés, du moins bon au meilleur pour garder le public jusqu'au bout), avec chapitres, crédits des streamers et
-miniature, puis publiés comme une vidéo normale (pas un Short).
+vidéos longues comptent. Une ou deux fois par semaine (COMPIL_PER_WEEK, réglable sur la page Statistiques ;
+mercredi et dimanche par défaut), les meilleurs Shorts sont remontés en une vidéo de ~11 min :
+
+- sélection : vues corrigées de l'âge (un Short d'hier n'a pas fini sa course), rétention, interactions, abonnés
+  gagnés ; 3 moments au plus par streamer (variété) ; jamais deux fois le même Short ;
+- ouverture : 3 flashs des meilleurs moments + voix off (« reste jusqu'au numéro 1 ») puis carte titre animée ;
+- compte à rebours du moins bon au meilleur (on reste jusqu'au bout), carte « #7 » animée avant chaque moment
+  (flash, bande de couleur, chiffre qui claque, whoosh, voix off « Numéro 7, Untel »), « LE PODIUM »,
+  « LE NUMÉRO 1 », relance au milieu (« le meilleur arrive ») ;
+- autour du Short : rang aux couleurs du podium, photo et pseudo du streamer, titre du moment, points du compte
+  à rebours ;
+- carte de fin : préféré en commentaire, abonnement, prochain TOP, merci aux streamers ;
+- son : voix off au-dessus du jeu (le jeu baisse quand elle parle), musique sous l'ouverture et la fin, niveau
+  identique d'un moment à l'autre (-14 LUFS) ;
+- titre SEO (plusieurs formules essayées, la meilleure gardée selon les vues), chapitres, crédits, miniature
+  « TOP 15 » dessinée, montage l'après-midi et mise en ligne le soir (COMPIL_PUBLISH_HOUR).
 
 Les vidéos longues sont rangées sous la plateforme « youtube_long » : elles ne prennent pas de place dans le quota
 de Shorts du jour et ne faussent pas l'apprentissage des Shorts."""
@@ -12,17 +24,22 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import random
+import re
 import shutil
+import statistics
 import subprocess
-import textwrap
 import threading
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 from sqlmodel import col, select
 
+from . import compile_art as art
 from . import db, growth, notify, platforms
 from .config import get_settings
 from .models import Clip, ClipInfo, Post, PostStat, Source, Video, now
@@ -31,11 +48,22 @@ from .pipeline import media
 log = logging.getLogger(__name__)
 
 PREFIX = "compil:"
-ON_KEY, NOW_KEY = "compil_on", "compil_now"
-W, H = 1920, 1080
-FG_W = 608  # clip vertical 1080x1920 ramené à 1080 px de haut
-SIDE = (W - FG_W) // 2
+ON_KEY, NOW_KEY, FREQ_KEY = "compil_on", "compil_now", "compil_per_week"
+W, H = art.W, art.H
+FG_W = art.FG_W
+SIDE = art.SIDE
 TRIES = 3
+FRAME0_SKIP = 0.05  # 1re image du Short = sa miniature (THUMB_FIRST_FRAME) : coupée dans la compilation
+COLD_FLASHES = 3
+COLD_SECONDS = 2.3
+INTRO_MIN = 10.5  # YouTube : chaque chapitre doit durer au moins 10 s, « Intro » comprise
+TITLE_MIN = 3.0
+BUMPER_SECONDS = 1.3
+BUMPER_LONG = 2.0  # « LE PODIUM », « LE NUMÉRO 1 »
+OUTRO_SECONDS = 10.0
+MUSIC_GAIN = 0.2
+SFX_GAIN = 0.3
+DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 _busy = threading.Lock()
 
 
@@ -50,13 +78,63 @@ def set_enabled(on: bool) -> None:
     platforms._put(ON_KEY, "1" if on else "0")
 
 
+def per_week() -> int:
+    """1 ou 2 vidéos de la semaine (bouton de la page Statistiques, sinon COMPIL_PER_WEEK)."""
+    v = platforms._get(FREQ_KEY)
+    try:
+        n = int(v) if v is not None else int(get_settings().compil_per_week)
+    except ValueError:
+        n = int(get_settings().compil_per_week)
+    return 2 if n >= 2 else 1
+
+
+def set_per_week(n: int) -> None:
+    platforms._put(FREQ_KEY, "2" if n >= 2 else "1")
+
+
+def weekdays() -> list[int]:
+    cfg = get_settings()
+    days = {cfg.compil_day % 7}
+    if per_week() >= 2:
+        days.add(cfg.compil_day2 % 7)
+    return sorted(days)
+
+
 def kinds() -> list[str]:
-    return [k.strip() for k in (get_settings().compil_kinds or "").split(",") if k.strip() in growth.KINDS
+    """La vidéo de la semaine ne parle que de GTA (demande du 29/11) : ni actus, ni histoires, ni autre jeu."""
+    cfg = get_settings()
+    if cfg.compil_gta_only:
+        return ["clip"]
+    return [k.strip() for k in (cfg.compil_kinds or "").split(",") if k.strip() in growth.KINDS
             and k.strip() != "compil"]
 
 
+# autres jeux nommés dans le titre d'un moment : il n'a rien à faire dans un TOP GTA
+OTHER_GAMES = re.compile(
+    r"\b(fortnite|minecraft|valorant|league of legends|rocket league|fifa|ea ?fc|call of duty|warzone|apex|"
+    r"overwatch|fall guys|among us|tft|teamfight|elden ring|zelda|pok[eé]mon|roblox|counter[- ]strike|cs ?go|"
+    r"cs ?2|dayz|red dead|rdr ?2|cyberpunk|sims ?4|lethal company|clash royale|brawl stars|hearthstone|"
+    r"dofus|wow|world of warcraft|diablo|dead by daylight|tarkov|palworld|geoguessr|just chatting|marvel rivals)\b",
+    re.I)
+
+
+def is_gta(video_title: str, clip_title: str, info: dict) -> bool:
+    """Moment GTA : GTA nommé dans le live ou le moment, et aucun autre jeu nommé dans le titre du moment ;
+    un live qui annonce un autre jeu ne compte que si le moment lui-même parle de GTA."""
+    from .pipeline import engage
+
+    own = f"{clip_title} {info.get('hook', '')}"
+    if OTHER_GAMES.search(own):
+        return False
+    said = f"{own} {info.get('text', '')}"
+    if OTHER_GAMES.search(video_title or "") and not engage.topic("", said):
+        return False
+    return bool(engage.topic(video_title or "", said))
+
+
 def request_now(kind: str = "") -> None:
-    """Bouton « Compilation maintenant » : montée au prochain passage (≤ 5 min), même si ce n'est pas le jour."""
+    """Bouton « Monter maintenant » : une compilation de plus au prochain passage (≤ 5 min), mise en ligne dès
+    qu'elle est prête, même si ce n'est pas le jour. Elle ne prend pas la place de celles du mercredi/dimanche."""
     platforms._put(NOW_KEY, kind or (kinds() or ["clip"])[0])
 
 
@@ -66,8 +144,17 @@ def _local(at: datetime | None = None) -> datetime:
 
 
 def week_key(kind: str, at: datetime | None = None) -> str:
-    y, w, _ = _local(at).isocalendar()
-    return f"{PREFIX}{kind}:{y}-W{w:02d}"
+    """Clé du créneau du jour : « compil:clip:2026-W48 » le jour principal (dimanche), « …-W48-d2 » le 2e jour."""
+    t = _local(at)
+    y, w, _ = t.isocalendar()
+    base = f"{PREFIX}{kind}:{y}-W{w:02d}"
+    return base if t.weekday() == get_settings().compil_day % 7 else f"{base}-d{t.weekday()}"
+
+
+def manual_key(kind: str, at: datetime | None = None) -> str:
+    t = _local(at)
+    y, w, _ = t.isocalendar()
+    return f"{PREFIX}{kind}:{y}-W{w:02d}-m{t:%u%H%M%S}"
 
 
 def exists(key: str) -> bool:
@@ -78,10 +165,35 @@ def exists(key: str) -> bool:
 def due(kind: str, at: datetime | None = None) -> bool:
     cfg = get_settings()
     t = _local(at)
-    if not enabled() or t.weekday() != cfg.compil_day % 7 or t.hour < cfg.compil_hour:
+    if not enabled() or t.weekday() not in weekdays() or t.hour < cfg.compil_hour:
         return False
     key = week_key(kind, at)
     return not exists(key) and platforms._get("compil_skip:" + key) is None
+
+
+def next_slot(at: datetime | None = None) -> datetime:
+    """Prochaine vidéo de la semaine après aujourd'hui (annoncée dans la carte de fin et la description)."""
+    cfg = get_settings()
+    t = _local(at)
+    for k in range(1, 8):
+        d = t + timedelta(days=k)
+        if d.weekday() in weekdays():
+            return d.replace(hour=cfg.compil_publish_hour % 24, minute=0, second=0, microsecond=0)
+    return t + timedelta(days=7)
+
+
+def next_label(at: datetime | None = None) -> str:
+    t, d = _local(at), next_slot(at)
+    day = DAYS[d.weekday()]
+    return f"{day} prochain" if (d.date() - t.date()).days >= 7 else day
+
+
+def publish_time(at: datetime | None = None) -> datetime:
+    """Mise en ligne le soir du jour du créneau (COMPIL_PUBLISH_HOUR), tout de suite si l'heure est passée.
+    En UTC sans fuseau, comme le reste de la base."""
+    t = _local(at)
+    when = t.replace(hour=get_settings().compil_publish_hour % 24, minute=0, second=0, microsecond=0)
+    return when.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 # ---------- choix des Shorts ----------
@@ -99,8 +211,64 @@ def used_clips(kind: str) -> set[int]:
     return out
 
 
+def _rank01(vals: list[float]) -> list[float]:
+    """Rang de chaque valeur ramené entre 0 (la plus faible) et 1 (la plus forte), ex æquo à égalité."""
+    n = len(vals)
+    if n < 2:
+        return [0.5] * n
+    order_ = sorted(range(n), key=lambda i: vals[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and vals[order_[j + 1]] == vals[order_[i]]:
+            j += 1
+        r = (i + j) / 2 / (n - 1)
+        for k in range(i, j + 1):
+            ranks[order_[k]] = r
+        i = j + 1
+    return ranks
+
+
+def age_boost(age_h: float) -> float:
+    """Un Short fait l'essentiel de ses vues en 48 h : celui d'hier n'a pas fini sa course."""
+    return math.sqrt(48 / min(48.0, max(6.0, age_h)))
+
+
+def rate(items: list[dict]) -> None:
+    """Note 0-1 (x["rank"]) : vues corrigées de l'âge (55 %), rétention (20 %), interactions (15 %), note IA du
+    moment (10 %). Une mesure absente pour presque tous les Shorts ne compte pas ; absente pour un seul, il prend
+    la moyenne."""
+    from . import learning
+
+    if not items:
+        return
+    comps: list[tuple[float, list[float | None]]] = [
+        (0.55, [math.log1p(x["views"] * age_boost(x.get("age_h", 48))) for x in items]),
+        (0.2, [x["stat"].avg_view_pct if x.get("stat") is not None and x["stat"].avg_view_pct is not None
+               else None for x in items]),
+        (0.15, [learning.interaction_rate(x["stat"]) if x.get("stat") is not None and x["stat"].views >= 20
+                else None for x in items]),
+        (0.1, [float(x["clip"].score or 0) for x in items]),
+    ]
+    total = [0.0] * len(items)
+    weight = 0.0
+    for w, vals in comps:
+        known = [v for v in vals if v is not None]
+        if len(known) < 3 and len(items) >= 3 or len(set(known)) < 2:
+            continue
+        r = _rank01(known)
+        it = iter(r)
+        full = [next(it) if v is not None else 0.5 for v in vals]
+        for i, v in enumerate(full):
+            total[i] += w * v
+        weight += w
+    for x, t in zip(items, total):
+        x["rank"] = t / weight if weight else 0.5
+
+
 def candidates(kind: str, days: float) -> list[dict]:
-    """Shorts YouTube de ce type publiés depuis `days` jours dont le fichier existe encore, les plus vus d'abord."""
+    """Shorts YouTube de ce type publiés depuis `days` jours dont le fichier existe encore, les meilleurs d'abord."""
     since = now() - timedelta(days=days)
     used = used_clips(kind)
     with db.session() as s:
@@ -109,10 +277,10 @@ def candidates(kind: str, days: float) -> list[dict]:
                                                     Post.published_at >= since, Clip.status == "ready")).all()
         ids = [c.id for _, c, _ in rows]
         infos = {i.clip_id: i.data for i in s.exec(select(ClipInfo).where(col(ClipInfo.clip_id).in_(ids))).all()}
-        views: dict[int, int] = {}
+        stats: dict[int, PostStat] = {}
         for st in s.exec(select(PostStat).where(col(PostStat.post_id).in_([p.id for p, _, _ in rows]))
                          .order_by(col(PostStat.fetched_at))).all():
-            views[st.post_id] = st.views
+            stats[st.post_id] = st
         srcs = {x.id: x for x in s.exec(select(Source)).all()}
     out, seen = [], set()
     for post, clip, video in rows:
@@ -122,26 +290,56 @@ def candidates(kind: str, days: float) -> list[dict]:
             info = {}
         if growth.kind_of(info) != kind or clip.id in used or clip.group in seen:
             continue
+        if kind == "clip" and get_settings().compil_gta_only and not is_gta(video.title, clip.title, info):
+            continue
         if not clip.path or not Path(clip.path).is_file():
             continue
         seen.add(clip.group)
         src = srcs.get(video.source_id)
-        out.append({"clip": clip, "video": video, "info": info, "views": views.get(post.id, 0),
+        st = stats.get(post.id)
+        out.append({"clip": clip, "video": video, "info": info, "views": st.views if st else 0, "stat": st,
+                    "age_h": max(0.0, (now() - post.published_at).total_seconds() / 3600),
                     "streamer": src.name if src else "", "channel": src.url if src else "",
-                    "duration": max(0.0, clip.end - clip.start)})
-    return sorted(out, key=lambda x: (-x["views"], -x["clip"].score))
+                    "platform": src.platform if src else "", "duration": max(0.0, clip.end - clip.start)})
+    rate(out)
+    return sorted(out, key=lambda x: (-x["rank"], -x["views"], -x["clip"].score))
+
+
+def select_items(cands: list[dict]) -> list[dict]:
+    """Les meilleurs jusqu'à la durée visée, COMPIL_PER_STREAMER moments au plus par streamer (levé s'il n'y a pas
+    assez de Shorts pour une compilation)."""
+    cfg = get_settings()
+    cap, top = cfg.compil_per_streamer, max(1, cfg.compil_max)
+    sel, skipped, per, total = [], [], {}, 0.0
+    for x in cands:
+        if len(sel) >= top or (cfg.compil_target_seconds > 0 and total >= cfg.compil_target_seconds):
+            break
+        who = (x["streamer"] or "").strip().lower()
+        if cap > 0 and who and per.get(who, 0) >= cap:
+            skipped.append(x)
+            continue
+        sel.append(x)
+        per[who] = per.get(who, 0) + 1
+        total += x["duration"]
+    for x in skipped:  # pas assez de variété pour une compilation : on complète avec les meilleurs écartés
+        if len(sel) >= top or (len(sel) >= cfg.compil_min and total >= cfg.compil_min_seconds):
+            break
+        sel.append(x)
+        total += x["duration"]
+    return sel
 
 
 def pick(kind: str) -> list[dict]:
     """Les meilleurs Shorts de la semaine (la quinzaine si la semaine ne suffit pas), ou [] si trop peu."""
     cfg = get_settings()
     for days in (cfg.compil_days, 2 * cfg.compil_days):
-        sel = candidates(kind, days)[:max(1, cfg.compil_max)]
-        for x in sel:  # durée réelle du fichier (blancs coupés)
+        cands = candidates(kind, days)[:max(1, cfg.compil_max) * 3]
+        for x in cands:  # durée réelle du fichier (blancs coupés)
             try:
                 x["duration"] = media.duration(Path(x["clip"].path)) or x["duration"]
             except Exception:
                 pass
+        sel = select_items(cands)
         if len(sel) >= cfg.compil_min and sum(x["duration"] for x in sel) >= cfg.compil_min_seconds:
             return sel
     return []
@@ -149,7 +347,7 @@ def pick(kind: str) -> list[dict]:
 
 def order(kind: str, sel: list[dict]) -> list[dict]:
     """Clips GTA : compte à rebours, le meilleur à la fin (on reste jusqu'au bout). Sinon le meilleur d'abord."""
-    best_first = sorted(sel, key=lambda x: (-x["views"], -x["clip"].score))
+    best_first = sorted(sel, key=lambda x: (-x.get("rank", 0), -x["views"], -x["clip"].score))
     return best_first[::-1] if kind == "clip" else best_first
 
 
@@ -162,143 +360,248 @@ def stamp(t: float) -> str:
 
 
 def clean_title(title: str) -> str:
-    import re
-    return re.sub(r"\s*#\w+", "", title or "").strip(" -–:")
+    from .pipeline.hook import strip_emojis
+
+    t = re.sub(r"\s*#\w+", "", strip_emojis(title or ""))
+    return re.sub(r"\s{2,}", " ", t).strip(" -–:")
 
 
 def label(kind: str, i: int, n: int) -> str:
     return f"#{n - i}" if kind == "clip" else f"{i + 1}/{n}"
 
 
-def texts(kind: str, items: list[dict], starts: list[float], at: datetime | None = None) -> tuple[str, str, list[str]]:
+def rank_of(kind: str, i: int, n: int) -> int:
+    return n - i if kind == "clip" else i + 1
+
+
+def short_hook(x: dict, max_len: int = 46) -> str:
+    """Accroche courte du moment (titre d'ouverture du Short, sinon son titre), sans emoji ni guillemets."""
+    raw = clean_title(x["info"].get("hook") or x["clip"].title).replace("«", "").replace("»", "").replace('"', "")
+    raw = re.sub(r"\s{2,}", " ", raw).strip(" .,:;-")
+    if raw.isupper() and len(raw) > 6:  # titre tout en majuscules : illisible dans un titre YouTube
+        raw = raw[:1] + raw[1:].lower()
+    if len(raw) > max_len:
+        raw = raw[:max_len].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+    return raw
+
+
+def speakable(name: str) -> str:
+    """Pseudo lisible par la voix off (« Mister_V » → « Mister V »)."""
+    return re.sub(r"\s{2,}", " ", re.sub(r"[_\-.|]+", " ", name or "")).strip()
+
+
+def live_hours(days: float) -> float:
+    """Heures de lives / vidéos sources traitées sur la période (« 120 h de lives regardées »)."""
+    since = now() - timedelta(days=days)
+    with db.session() as s:
+        durs = s.exec(select(Video.duration).where(Video.source_id != None, Video.status == "done",  # noqa: E711
+                                                   Video.created_at >= since)).all()
+    return sum(d or 0 for d in durs) / 3600
+
+
+TITLE_STYLES = ("top", "gta", "hook", "hours")
+
+
+def title_styles(items: list[dict], hours: float) -> list[str]:
+    out = ["top", "gta"]
+    if items and short_hook(max(items, key=lambda x: x.get("rank", 0))):
+        out.append("hook")
+    if hours >= 10:
+        out.append("hours")
+    return out
+
+
+def title_history() -> dict[str, dict]:
+    """{formule de titre: {"uses": n, "views": [vues des compilations mesurées (3 jours et plus)]}}."""
+    from . import learning
+
+    with db.session() as s:
+        rows = s.exec(select(Post, ClipInfo).join(ClipInfo, ClipInfo.clip_id == Post.clip_id).where(
+            Post.platform == growth.LONG, Post.status == "published")).all()
+        infos = [(p, json.loads(i.data or "{}")) for p, i in rows]
+    last = learning.latest_stats([p.id for p, _ in infos])
+    out: dict[str, dict] = {}
+    for p, info in infos:
+        name = info.get("title_style")
+        if not name:
+            continue
+        h = out.setdefault(name, {"uses": 0, "views": []})
+        h["uses"] += 1
+        if p.published_at and now() - p.published_at >= timedelta(days=3) and p.id in last:
+            h["views"].append(last[p.id].views)
+    with db.session() as s:  # montées mais pas encore en ligne : comptent dans la rotation
+        for info in s.exec(select(ClipInfo).join(Clip, Clip.id == ClipInfo.clip_id).join(
+                Video, Video.id == Clip.video_id).where(col(Video.key).startswith(PREFIX),
+                                                        Video.status == "compil_ready")).all():
+            name = json.loads(info.data or "{}").get("title_style")
+            if name:
+                out.setdefault(name, {"uses": 0, "views": []})["uses"] += 1
+    return out
+
+
+def choose_title_style(available: list[str], rng: random.Random | None = None) -> str:
+    """Chaque formule est d'abord essayée une fois ; ensuite la meilleure (vues médianes) est gardée, avec une
+    autre essayée une fois sur quatre (les goûts du public changent)."""
+    rng = rng or random.Random()
+    hist = title_history()
+    uses = {k: hist.get(k, {}).get("uses", 0) for k in available}
+    untried = [k for k in available if uses[k] == 0]
+    if untried:
+        return untried[0]
+    measured = {k: hist[k]["views"] for k in available if hist.get(k, {}).get("views")}
+    if len(measured) < len(available):  # pas encore mesurée partout : la moins mesurée
+        return min(available, key=lambda k: (len(measured.get(k, [])), uses[k]))
+    best = max(available, key=lambda k: statistics.median(measured[k]))
+    others = [k for k in available if k != best]
+    if others and rng.random() < 0.25:
+        return min(others, key=lambda k: (len(measured[k]), uses[k]))
+    return best
+
+
+def clip_title(style_name: str, items: list[dict], names: list[str], hours: float) -> str:
+    n = len(items)
+    best = max(items, key=lambda x: x.get("rank", 0)) if items else None
+    base = {
+        "top": f"TOP {n} des moments les plus FOUS de GTA 6 cette semaine",
+        "gta": f"GTA 6 : les {n} moments les plus fous de la semaine",
+        "hook": f"{short_hook(best) if best else ''}… et {n - 1} autres moments FOUS sur GTA 6",
+        "hours": f"{round(hours)} h de lives GTA 6 en une semaine : les {n} meilleurs moments",
+    }.get(style_name) or f"TOP {n} des moments les plus FOUS de GTA 6 cette semaine"
+    base = base.replace("…… ", "… ")
+    for k in (3, 2, 1):
+        if len(names) >= k:
+            cand = f"{base} ({', '.join(names[:k])}{'…' if len(names) > k else ''})"
+            if len(cand) <= 100:
+                return cand
+    return base[:100]
+
+
+def texts(kind: str, items: list[dict], starts: list[float], at: datetime | None = None, intro: float = 0.0,
+          style_name: str = "top", hours: float = 0.0) -> tuple[str, str, list[str]]:
     """(titre, description avec chapitres, tags) de la compilation."""
+    from . import interact
+
     n = len(items)
     monday = (_local(at) - timedelta(days=_local(at).weekday())).strftime("%d/%m")
-    best = sorted(items, key=lambda x: -x["views"])
+    best = sorted(items, key=lambda x: (-x.get("rank", 0), -x["views"]))
     names = list(dict.fromkeys(x["streamer"] for x in best if x["streamer"]))
     if kind == "clip":
-        title = f"TOP {n} des meilleurs moments GTA 6 de la semaine"
-        if names:
-            cand = f"{title} ({', '.join(names[:3])})"
-            title = cand if len(cand) <= 100 else f"{title} ({names[0]}…)"
-        intro = (f"Les {n} moments GTA 6 les plus forts de la semaine chez les streamers FR, du {n}e au 1er. "
-                 f"Lequel est ton préféré ? Dis-le en commentaire 👇")
-        tags = ["GTA6", "GTAVI", "GTA6FR", "GTA", "GTARP", "Twitch"]
+        title = clip_title(style_name, items, names, hours)
+        who = f" : {', '.join(names[:6])}" if names else ""
+        intro_txt = (f"Les {n} moments les plus fous, drôles et incroyables de GTA 6 cette semaine chez les "
+                     f"streamers FR{who}. Compte à rebours du #{n} au #1 : reste jusqu'au bout.\n"
+                     f"C'est lequel ton préféré ? Donne juste le numéro en commentaire 👇")
+        tags = ["GTA6", "GTA6FR", "GTARP", "GTA", "GTAVI", "Twitch", "TOP"]
+        extra_tags = ["GTA 6", "GTA 6 FR", "GTA 6 meilleurs moments", "GTA 6 moments drôles", "GTA RP FR",
+                      "top GTA 6", "best of GTA 6", "streamers FR"] + names[:10]
     elif kind == "story":
         subj = clean_title(best[0]["clip"].title)[:50]
         title = f"{n} histoires vraies troublantes : {subj} et d'autres"
-        intro = f"{n} histoires vraies à écouter d'une traite. Laquelle t'a le plus marqué ? Dis-le en commentaire 👇"
+        intro_txt = f"{n} histoires vraies à écouter d'une traite. Laquelle t'a le plus marqué ? Dis-le en commentaire 👇"
         tags = ["histoire", "histoirevraie", "mystère", "faitdivers"]
+        extra_tags = ["histoires vraies", "histoire vraie", "mystère", "compilation"]
     else:
         title = f"L'actu de la semaine en {n} vidéos (semaine du {monday})"
-        intro = f"Les {n} infos de la semaine du {monday}, résumées en 1 minute chacune."
+        intro_txt = f"Les {n} infos de la semaine du {monday}, résumées en 1 minute chacune."
         tags = ["actu", "actualité", "info", "news"]
-    from . import interact
-
-    lines = [intro, ""]
+        extra_tags = ["actualité de la semaine", "résumé de l'actu", "info"]
+    lines = [intro_txt, ""]
     extra = [x for x in (interact.share_line("compil" if kind == "clip" else kind), growth.subscribe_line(kind)) if x]
     if extra:
         lines += extra + [""]
     lines.append("Chapitres :")
+    if intro > 0 and (not starts or starts[0] >= 10):
+        lines.append("0:00 Intro")
     for i, (x, t0) in enumerate(zip(items, starts)):
-        who = f"{x['streamer']} : " if kind == "clip" and x["streamer"] and x["streamer"].lower() not in \
-            x["clip"].title.lower() else ""
+        low = x["clip"].title.lower()
+        who = f"{x['streamer']} : " if kind == "clip" and x["streamer"] and x["streamer"].lower() not in low \
+            and speakable(x["streamer"]).lower() not in low else ""
+        t0 = 0.0 if i == 0 and not (intro > 0 and t0 >= 10) else t0
         lines.append(f"{stamp(t0)} {x.get('label') or label(kind, i, n)} {who}{clean_title(x['clip'].title)}"[:120])
     if kind == "clip" and names:
         lines += ["", "🎮 Streamers (allez les soutenir) :"]
         for name in names:
             url = next((x["channel"] for x in items if x["streamer"] == name and x["channel"]), "")
             lines.append(f"• {name} : {url}" if url else f"• {name}")
-    lines += ["", "Montage automatique des meilleurs Shorts de la chaîne.", "", " ".join("#" + t for t in tags[:5])]
-    return title[:100], "\n".join(lines)[:4900], tags
+    if kind == "clip":
+        days = " et ".join(DAYS[d] for d in weekdays())
+        lines += ["", f"🔔 Nouveau TOP chaque {days} à {get_settings().compil_publish_hour % 24} h."]
+        if hours >= 1:
+            lines.append(f"Les meilleurs moments sélectionnés parmi {round(hours)} h de lives GTA 6 cette semaine.")
+    lines += ["", " ".join("#" + t for t in tags[:5])]
+    all_tags = list(dict.fromkeys(tags + extra_tags))
+    while sum(len(t) + 3 for t in all_tags) > 480:  # limite YouTube : 500 caractères de tags
+        all_tags.pop()
+    return title[:100], "\n".join(lines)[:4900], all_tags
 
 
 # ---------- images ----------
 
-def _font(size: int):
-    from .pipeline import hook
-    return hook._text_font(get_settings().font_name, size)
-
-
-def _wrap(draw, text: str, font, width: int, max_lines: int) -> list[str]:
-    words, lines, cur = text.split(), [], ""
-    for w in words:
-        cand = f"{cur} {w}".strip()
-        if draw.textlength(cand, font=font) <= width or not cur:
-            cur = cand
-        else:
-            lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = textwrap.shorten(lines[-1] + " …", width=max(8, len(lines[-1])), placeholder=" …")
-    return lines
-
-
-def panel(out: Path, header: str, big: str, title: str, sub: str) -> Path:
-    """Habillage 1920x1080 transparent : en-tête et numéro à gauche, titre et streamer à droite du clip."""
-    from PIL import Image, ImageDraw
-
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    pad = 56
-    f_head, f_big, f_title, f_sub = _font(40), _font(220), _font(60), _font(42)
-    for i, line in enumerate(_wrap(d, header.upper(), f_head, SIDE - 2 * pad, 3)):
-        d.text((pad, 70 + i * 52), line, font=f_head, fill=(255, 212, 0, 255), stroke_width=3,
-               stroke_fill=(0, 0, 0, 255))
-    bw = d.textlength(big, font=f_big)
-    d.text(((SIDE - bw) / 2, H / 2 - 140), big, font=f_big, fill=(255, 255, 255, 255), stroke_width=10,
-           stroke_fill=(0, 0, 0, 255))
-    x0 = SIDE + FG_W + pad
-    size = 60
-    while True:  # titre réduit jusqu'à tenir dans la colonne (mot long : « course-poursuite »)
-        lines = _wrap(d, title, f_title, W - x0 - pad, 6)
-        if size <= 38 or all(d.textlength(x, font=f_title) <= W - x0 - pad for x in lines):
-            break
-        size -= 4
-        f_title = _font(size)
-    step = int(size * 1.23)
-    y = H / 2 - (len(lines) * step) / 2 - 30
-    for line in lines:
-        d.text((x0, y), line, font=f_title, fill=(255, 255, 255, 255), stroke_width=5, stroke_fill=(0, 0, 0, 255))
-        y += step
-    if sub:
-        d.text((x0, y + 24), sub, font=f_sub, fill=(255, 212, 0, 255), stroke_width=3, stroke_fill=(0, 0, 0, 255))
-    img.save(out)
-    return out
-
-
 def frame(src: Path, at: float, out: Path) -> Path | None:
-    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{at:.2f}", "-i", str(src), "-frames:v", "1",
+    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", str(src), "-frames:v", "1",
                         str(out)], capture_output=True, timeout=120)
     return out if r.returncode == 0 and out.exists() else None
 
 
-def thumbnail(src: Path, big: str, small: str, out: Path) -> Path | None:
-    """Miniature 1280x720 : image forte du meilleur clip + gros texte jaune."""
-    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+def grab(src: Path, at: float, out: Path):
+    from PIL import Image
 
+    p = frame(src, at, out)
+    if not p:
+        return None
     try:
-        shot = frame(src, max(0.5, media.duration(src) * 0.4), out.with_suffix(".frame.png"))
-        if not shot:
-            return None
-        im = Image.open(shot).convert("RGB")
-        bg = im.resize((1280, int(1280 * im.height / im.width))).crop((0, 0, 1280, 720))
-        bg = ImageEnhance.Brightness(bg.filter(ImageFilter.GaussianBlur(18))).enhance(0.55)
-        fg = im.resize((int(720 * im.width / im.height), 720))
-        bg.paste(fg, (1280 - fg.width - 40, 0))
-        d = ImageDraw.Draw(bg)
-        y = 150
-        for i, line in enumerate((big, small)):
-            f = _font(150 if i == 0 else 84)
-            for part in _wrap(d, line.upper(), f, 1280 - fg.width - 100, 2):
-                d.text((50, y), part, font=f, fill=(255, 212, 0) if i == 0 else (255, 255, 255), stroke_width=9,
-                       stroke_fill=(0, 0, 0))
-                y += 160 if i == 0 else 96
-        bg.save(out, "JPEG", quality=90)
-        return out
+        return Image.open(p).convert("RGB")
+    except Exception:
+        return None
+
+
+def game_and_cam(img, info: dict):
+    """Image du jeu et facecam tirées d'une image du Short (jeu en haut / facecam en bas en style magazine,
+    facecam en haut en style tiktok), sans le titre ni les sous-titres de la jonction."""
+    if img is None:
+        return None, None
+    cfg = get_settings()
+    w, h = img.size
+    k = h / 1920
+    if info.get("layout") == "split" and h > w:
+        if info.get("style") == "magazine":
+            cam_h = round(cfg.mag_cam_height * k)
+            return img.crop((0, round(110 * k), w, h - cam_h - round(170 * k))), img.crop((0, h - cam_h, w, h))
+        cam_h = round(cfg.split_cam_height * k)
+        return img.crop((0, cam_h + round(160 * k), w, h - round(200 * k))), img.crop((0, 0, w, cam_h))
+    if h > w:
+        return img.crop((0, round(160 * k), w, round(1500 * k))), None
+    return img, None
+
+
+def avatar_for(x: dict):
+    """Photo Twitch du streamer (en cache), None sinon (initiale sur un dégradé à la place)."""
+    from .pipeline import chat, style
+
+    if x.get("platform") != "twitch":
+        return None
+    try:
+        return style.twitch_avatar(chat.twitch_channel(x.get("channel", "")), get_settings().data_dir / "avatars")
+    except Exception:
+        return None
+
+
+def make_thumbnail(kind: str, items: list[dict], out: Path) -> Path | None:
+    """Miniature 1280x720 : « TOP 15 » en très gros, accroche du n° 1, image du jeu et facecam du n° 1."""
+    try:
+        best = max(items, key=lambda x: (x.get("rank", 0), x["views"]))
+        src = Path(best["clip"].path)
+        dur = media.duration(src) or best["duration"]
+        img = grab(src, best.get("ss", 0.0) + max(0.5, dur * 0.55), out.with_suffix(".frame.png"))
+        game, cam = game_and_cam(img, best["info"])
+        n = len(items)
+        if kind == "clip":
+            big, tag, hook = f"TOP {n}", "GTA 6 · LA SEMAINE", short_hook(best, 40)
+        elif kind == "story":
+            big, tag, hook = f"{n} HISTOIRES", "HISTOIRES VRAIES", short_hook(best, 40)
+        else:
+            big, tag, hook = f"{n} INFOS", "L'ACTU DE LA SEMAINE", short_hook(best, 40)
+        return art.thumbnail(game, cam, big, hook, tag, out)
     except Exception:
         log.exception("Miniature de la compilation impossible")
         return None
@@ -312,19 +615,22 @@ def has_audio(src: Path) -> bool:
     return bool(r.stdout.strip())
 
 
-def segment_cmd(src: Path, png: Path, out: Path, dur: float, audio: bool = True) -> list[str]:
-    """Un Short vertical posé au centre d'une image 16:9 (fond : le même clip flouté), habillage par-dessus."""
+def segment_cmd(src: Path, png: Path, out: Path, dur: float, audio: bool = True, ss: float = 0.0,
+                white_in: bool = False) -> list[str]:
+    """Un Short vertical posé au centre d'une image 16:9 (fond : le même clip flouté), habillage par-dessus.
+    Fondu du son de 60 ms à chaque bout (pas de « clic » entre deux moments)."""
     vf = ("[0:v]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,boxblur=12:2,"
           f"scale={W}:{H},eq=brightness=-0.12:saturation=1.15,setsar=1[bg];"
           f"[0:v]scale=-2:{H},setsar=1[fg];[bg][fg]overlay=(W-w)/2:0[b];"
-          "[b][1:v]overlay=0:0,fps=30,format=yuv420p[v];")
-    vf += ("[0:a]aresample=48000,aformat=channel_layouts=stereo[a]" if audio else
+          "[b][1:v]overlay=0:0,fps=30" + (",fade=t=in:st=0:d=0.2:color=white" if white_in else "")
+          + ",format=yuv420p[v];")
+    fade = f"afade=t=in:st=0:d=0.06,afade=t=out:st={max(0.0, dur - 0.08):.3f}:d=0.08"
+    vf += (f"[0:a]aresample=48000,aformat=channel_layouts=stereo,{fade}[a]" if audio else
            f"[2:a]atrim=0:{dur:.3f}[a]")
-    return ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-i", str(png), "-f", "lavfi", "-t", f"{dur:.3f}",
+    seek = ["-ss", f"{ss:.3f}"] if ss > 0 else []
+    return ["ffmpeg", "-y", "-v", "error", *seek, "-i", str(src), "-i", str(png), "-f", "lavfi", "-t", f"{dur:.3f}",
             "-i", "anullsrc=r=48000:cl=stereo", "-filter_complex", vf, "-map", "[v]", "-map", "[a]",
-            "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-g", "60",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-video_track_timescale", "15360",
-            "-movflags", "+faststart", str(out)]
+            "-t", f"{dur:.3f}", *art.VIDEO_ARGS, *art.AUDIO_ARGS, *art.MUX_ARGS, str(out)]
 
 
 def _nice(cmd: list[str]) -> list[str]:
@@ -332,47 +638,382 @@ def _nice(cmd: list[str]) -> list[str]:
     return (["nice", "-n", "15"] + cmd) if shutil.which("nice") else cmd
 
 
-def render(kind: str, items: list[dict], work: Path, header: str) -> tuple[Path, list[float], list[dict]]:
-    """Monte la compilation ; renvoie (fichier, instants de début de chaque Short, Shorts gardés)."""
-    work.mkdir(parents=True, exist_ok=True)
-    parts, starts, kept, t = [], [], [], 0.0
-    n = len(items)
-    for i, x in enumerate(items):
-        src = Path(x["clip"].path)
-        dur = media.duration(src) or x["duration"]
-        sub = f"Streamer : {x['streamer']}" if x["streamer"] else ""
-        x["label"] = label(kind, i, n)
-        png = panel(work / f"panel_{i}.png", header, x["label"], clean_title(x["clip"].title), sub)
-        out = work / f"seg_{i:02d}.mp4"
-        r = subprocess.run(_nice(segment_cmd(src, png, out, dur, has_audio(src))), capture_output=True, text=True,
-                           timeout=1800)
-        if r.returncode != 0:
-            log.warning("Compilation : Short ignoré (%s) : %s", x["clip"].title, r.stderr[-300:])
-            continue
-        parts.append(out)
-        starts.append(t)
-        kept.append(x)
-        t += media.duration(out) or dur
-    if not parts:
-        raise RuntimeError("aucun Short n'a pu être monté")
-    lst = work / "list.txt"
-    lst.write_text("".join(f"file '{p.name}'\n" for p in parts))
-    final = work / "compilation.mp4"
-    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
-                        "-movflags", "+faststart", str(final)], capture_output=True, text=True, timeout=1800)
-    if r.returncode != 0:
-        raise RuntimeError(f"assemblage impossible : {r.stderr[-300:]}")
-    for p in parts:
-        p.unlink(missing_ok=True)
-    return final, starts, kept
+def _run(cmd: list[str], timeout: float = 1800) -> subprocess.CompletedProcess:
+    return subprocess.run(_nice(cmd), capture_output=True, text=True, timeout=timeout)
+
+
+def bumper_sub(kind: str, rank: int, n: int, i: int) -> str:
+    if kind != "clip":
+        return ""
+    if rank == 1:
+        return "Le numéro 1"
+    if rank == 3 and n >= 5:
+        return "Le podium"
+    if i == 0:
+        return f"Top {n} GTA 6"
+    return ""
+
+
+def is_mid(i: int, n: int) -> bool:
+    return n >= 8 and i == n // 2
+
+
+def tease_for(kind: str, rank: int, n: int, i: int) -> str:
+    if kind != "clip":
+        return ""
+    if is_mid(i, n):
+        return "Le n°1 arrive bientôt"
+    if rank == 2:
+        return "Le n°1 juste après"
+    return ""
+
+
+def bumper_line(kind: str, rank: int, n: int, i: int, streamer: str) -> str:
+    """Ce que dit la voix off sur la carte numérotée."""
+    if kind == "story":
+        return f"Histoire numéro {i + 1}."
+    if kind != "clip":
+        return ""
+    who = speakable(streamer)
+    w = f", {who}" if who else ""
+    if rank == 1:
+        return f"Et le numéro 1 de la semaine{w} !"
+    if rank == 3 and n >= 5:
+        return f"Le podium ! Numéro 3{w}."
+    line = f"Numéro {rank}{w}."
+    if is_mid(i, n):
+        line += " Reste jusqu'au bout, le meilleur arrive."
+    return line
+
+
+def intro_line(kind: str, n: int) -> str:
+    if kind == "clip":
+        return (f"Cette semaine sur GTA 6, les streamers ont fait n'importe quoi. Voici le top {n} des moments "
+                f"les plus fous… et reste jusqu'au numéro 1.")
+    if kind == "story":
+        return f"{n} histoires vraies, à écouter d'une traite."
+    return f"L'actu de la semaine, en {n} vidéos."
+
+
+def outro_line(kind: str, n: int, at: datetime | None = None) -> str:
+    if kind == "clip":
+        return (f"C'était le top {n} GTA 6 de la semaine. C'est lequel ton préféré ? Donne le numéro en "
+                f"commentaire, et abonne-toi pour ne pas rater le prochain top, {next_label(at)}.")
+    return "Laquelle t'a le plus marqué ? Dis-le en commentaire, et abonne-toi pour la suite."
+
+
+def voice_synth():
+    """Lecteur de la voix off (Edge, voix locale Piper en secours). Remplaçable dans les tests."""
+    from .news import tts
+
+    return tts.default_synth("news", voice=get_settings().compil_edge_voice or None)
+
+
+def narration(lines: list[tuple[float, str]], total: float, out: Path) -> list[tuple[float, float]] | None:
+    """Voix off : chaque phrase posée à son instant (jamais deux à la fois) dans une piste de la durée de la vidéo.
+    Renvoie [(début, fin)] de chaque phrase, ou None (voix coupée ou impossible : la vidéo sort sans)."""
+    import wave
+
+    import numpy as np
+
+    lines = [(t, s) for t, s in lines if s and s.strip()]
+    if not get_settings().compil_voice or not lines:
+        return None
+    try:
+        from .news import tts
+
+        synth = voice_synth()
+        sr = 24000
+        track = np.zeros(int((total + 0.5) * sr), np.float32)
+        placed, prev_end = [], 0.0
+        for t, text in lines:
+            res = synth(text)
+            audio, a_sr = np.asarray(res[0], np.float32), int(res[1])
+            audio = tts.trim(audio, a_sr)
+            if audio.size == 0:
+                continue
+            if a_sr != sr:
+                n_out = int(len(audio) * sr / a_sr)
+                audio = np.interp(np.arange(n_out) * a_sr / sr, np.arange(len(audio)), audio).astype(np.float32)
+            peak = float(np.abs(audio).max())
+            if peak < 1e-4:
+                continue
+            audio *= 0.9 / peak
+            start = max(t, prev_end + 0.15)
+            a = int(start * sr)
+            if a >= len(track):
+                break
+            seg = audio[:len(track) - a]
+            track[a:a + len(seg)] += seg
+            prev_end = start + len(seg) / sr
+            placed.append((round(start, 3), round(prev_end, 3)))
+        if not placed:
+            return None
+        pcm = (np.clip(track, -1, 1) * 32767).astype(np.int16)
+        with wave.open(str(out), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return placed
+    except Exception as e:
+        log.warning("Voix off de la compilation impossible (%s) : vidéo sans voix off.", e)
+        return None
+
+
+def pick_music() -> Path | None:
+    if not get_settings().compil_music:
+        return None
+    try:
+        from .news import montage
+
+        return montage.pick_music()
+    except Exception:
+        return None
+
+
+def mix_cmd(raw: Path, out: Path, total: float, voice: Path | None = None, sfx: Path | None = None,
+            music: Path | None = None, windows: list[tuple[float, float]] | None = None,
+            loud: bool = True) -> list[str]:
+    """Son final : jeu (baissé quand la voix off parle) + voix off + whooshs + musique sous l'ouverture et la fin,
+    le tout mis à -14 LUFS (niveau identique d'un moment à l'autre). L'image est recopiée telle quelle."""
+    fmt = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+    inputs = ["-i", str(raw)]
+    fc = [f"[0:a]{fmt}[main]"]
+    mixes: list[str] = []
+    main = "[main]"
+    idx = 1
+    if voice:
+        inputs += ["-i", str(voice)]
+        fc.append(f"[{idx}:a]{fmt},asplit=2[vk][vm]")
+        fc.append("[main][vk]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=450[duck]")
+        main = "[duck]"
+        mixes.append("[vm]")
+        idx += 1
+    if sfx:
+        inputs += ["-i", str(sfx)]
+        fc.append(f"[{idx}:a]{fmt}[sfx]")
+        mixes.append("[sfx]")
+        idx += 1
+    windows = [(a, b) for a, b in (windows or []) if b - a > 1.0]
+    if music and windows:
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        fc.append(f"[{idx}:a]{fmt},asplit={len(windows)}" + "".join(f"[mu{k}]" for k in range(len(windows))))
+        offset = 0.0
+        for k, (a, b) in enumerate(windows):
+            d = b - a
+            ms = int(a * 1000)
+            fc.append(f"[mu{k}]atrim={offset:.3f}:{offset + d:.3f},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.6,"
+                      f"afade=t=out:st={max(0.0, d - 1.2):.3f}:d=1.2,volume={MUSIC_GAIN},adelay={ms}|{ms}[m{k}]")
+            mixes.append(f"[m{k}]")
+            offset += d  # un autre passage du morceau pour la fin
+        idx += 1
+    chain = f"{main}{''.join(mixes)}amix=inputs={1 + len(mixes)}:duration=first:normalize=0" if mixes else \
+        f"{main}anull"
+    if loud:
+        chain += ",loudnorm=I=-14:TP=-1.5:LRA=11"
+    fc.append(chain + ",aresample=48000[a]")
+    return ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(fc), "-map", "0:v", "-map", "[a]",
+            "-t", f"{total:.3f}", "-c:v", "copy", *art.AUDIO_ARGS, "-movflags", "+faststart", str(out)]
 
 
 HEADERS = {"clip": "Top GTA 6 de la semaine", "story": "Histoires vraies", "news": "L'actu de la semaine"}
 
 
-def make(kind: str, at: datetime | None = None) -> int | None:
-    """Monte la compilation de la semaine pour ce type. Renvoie l'id de la vidéo, ou None (pas assez de Shorts)."""
-    key = week_key(kind, at)
+def prepare(kind: str, items: list[dict], work: Path) -> None:
+    """Pour chaque moment : début (sans la 1re image miniature), durée, rang, couleur, photo du streamer, fond."""
+    n = len(items)
+    for i, x in enumerate(items):
+        src = Path(x["clip"].path)
+        ss = FRAME0_SKIP if x["info"].get("thumb_frame0") else 0.0
+        dur = max(0.5, (media.duration(src) or x["duration"]) - ss)
+        rank = rank_of(kind, i, n)
+        x.update(src=src, ss=ss, dur=dur, rank_no=rank, label=label(kind, i, n),
+                 accent=art.accent(rank) if kind == "clip" else art.CYCLE[i % len(art.CYCLE)])
+        x["avatar"] = avatar_for(x) if kind == "clip" else None
+        img = grab(src, ss + dur * 0.5, work / f"still_{i}.png")
+        x["still"] = game_and_cam(img, x["info"])[0]
+
+
+def hot_start(x: dict) -> float:
+    """Instant fort d'un Short pour les flashs de l'ouverture : son accroche (le moment fort montré d'abord) s'il
+    en a une, sinon vers 40 % du clip."""
+    if x["info"].get("teaser"):
+        return x["ss"] + 0.15
+    return x["ss"] + x["dur"] * 0.4
+
+
+def render(kind: str, items: list[dict], work: Path, header: str, at: datetime | None = None,
+           progress: Callable[[float], None] | None = None) -> tuple[Path, list[float], list[dict], float]:
+    """Monte la compilation ; renvoie (fichier, début de chaque moment (sa carte numérotée), moments gardés, durée
+    de l'ouverture). Chaque habillage est facultatif : s'il échoue, la vidéo sort sans lui."""
+    cfg = get_settings()
+    work.mkdir(parents=True, exist_ok=True)
+    progress = progress or (lambda p: None)
+    n = len(items)
+    prepare(kind, items, work)
+    parts: list[Path] = []
+    t = 0.0
+    voice: list[tuple[float, str]] = []
+    whoosh: list[float] = []
+    booms: list[float] = []
+    music: list[tuple[float, float]] = []
+
+    def add(p: Path) -> float:
+        nonlocal t
+        start = t
+        parts.append(p)
+        t += media.duration(p)
+        return start
+
+    # ouverture : 3 flashs des meilleurs moments puis carte titre
+    intro = 0.0
+    if cfg.compil_intro and n >= 3:
+        try:
+            hot = sorted(items, key=lambda x: (x.get("rank", 0), x["views"]))[-COLD_FLASHES:]
+            flashes = []
+            for j, x in enumerate(hot):
+                a = hot_start(x)
+                d = max(0.8, min(COLD_SECONDS, x["ss"] + x["dur"] - a - 0.1))
+                png = art.panel(work / f"cold_{j}.png", "Cette semaine", "", clean_title(x["clip"].title),
+                                x["streamer"], x["avatar"], x["accent"], 0, 1, tease="À voir dans ce top",
+                                platform=x["platform"])
+                out = work / f"cold_{j}.mp4"
+                r = _run(segment_cmd(x["src"], png, out, d, has_audio(x["src"]), ss=a, white_in=True))
+                if r.returncode == 0:
+                    flashes.append(out)
+            cold = sum(media.duration(p) for p in flashes)
+            secs = max(TITLE_MIN, INTRO_MIN - cold)
+            if kind == "clip":
+                big, tag, line = f"TOP {n}", "GTA 6", "Les moments les plus fous de la semaine"
+            elif kind == "story":
+                big, tag, line = f"{n} HISTOIRES", "Histoires vraies", "À écouter d'une traite"
+            else:
+                big, tag, line = f"{n} INFOS", "L'actu de la semaine", ""
+            seen, faces = set(), []
+            for x in reversed(items):  # meilleurs d'abord, un visage par streamer
+                if x["streamer"] and x["streamer"] not in seen:
+                    seen.add(x["streamer"])
+                    faces.append((x["avatar"], x["streamer"]))
+            card = art.title_card(big, tag, line, faces, hot[-1]["still"], secs, work / "title.mp4")
+            for j, p in enumerate(flashes):
+                s0 = add(p)
+                if j:
+                    whoosh.append(s0)
+            s0 = add(card)
+            whoosh.append(s0)
+            booms.append(s0)
+            intro = t
+            music.append((0.0, intro))
+            voice.append((0.35, intro_line(kind, n)))
+        except Exception as e:
+            log.warning("Ouverture de la compilation impossible (%s) : sans ouverture.", e)
+            parts.clear()
+            t, intro, whoosh, booms, music, voice = 0.0, 0.0, [], [], [], []
+    progress(10)
+
+    starts, kept = [], []
+    for i, x in enumerate(items):
+        rank = x["rank_no"]
+        png = art.panel(work / f"panel_{i}.png", header, x["label"], clean_title(x["clip"].title), x["streamer"],
+                        x["avatar"], x["accent"], i, n, tease_for(kind, rank, n, i), x["platform"])
+        seg = work / f"seg_{i:02d}.mp4"
+        r = _run(segment_cmd(x["src"], png, seg, x["dur"], has_audio(x["src"]), ss=x["ss"]))
+        if r.returncode != 0:
+            log.warning("Compilation : Short ignoré (%s) : %s", x["clip"].title, r.stderr[-300:])
+            continue
+        bump = None
+        if cfg.compil_bumpers:
+            secs = BUMPER_LONG if kind == "clip" and (rank == 1 or (rank == 3 and n >= 5)) else BUMPER_SECONDS
+            try:
+                bump = art.bumper(x["label"], bumper_sub(kind, rank, n, i), x["streamer"], x["avatar"],
+                                  x["still"], x["accent"], secs, work / f"bump_{i:02d}.mp4")
+            except Exception as e:
+                log.warning("Carte numérotée impossible (%s) : %s", x["label"], e)
+        start = t
+        if bump:
+            add(bump)
+            whoosh.append(start)
+            if rank == 1 and kind == "clip":
+                booms.append(start)
+        add(seg)
+        voice.append((start + 0.1, bumper_line(kind, rank, n, i, x["streamer"])))
+        starts.append(start)
+        kept.append(x)
+        progress(10 + 75 * (i + 1) / n)
+    if not kept:
+        raise RuntimeError("aucun Short n'a pu être monté")
+
+    if cfg.compil_outro:
+        try:
+            names = list(dict.fromkeys(x["streamer"] for x in reversed(kept) if x["streamer"]))
+            faces = [(next(x["avatar"] for x in kept if x["streamer"] == nm), nm) for nm in names]
+            lines = ["Donne le numéro en commentaire", "Abonne-toi pour ne rien rater",
+                     f"Prochain top : {next_label(at)} {cfg.compil_publish_hour % 24} h"] if kind == "clip" else \
+                ["Dis-le en commentaire", "Abonne-toi pour la suite"]
+            big = "TON PRÉFÉRÉ ?" if kind == "clip" else "LAQUELLE ?"
+            card = art.outro(big, lines, faces, kept[-1]["still"], OUTRO_SECONDS, work / "outro.mp4")
+            s0 = add(card)
+            whoosh.append(s0)
+            music.append((s0, t))
+            voice.append((s0 + 0.3, outro_line(kind, len(kept), at)))
+        except Exception as e:
+            log.warning("Carte de fin impossible : %s", e)
+
+    lst = work / "list.txt"
+    lst.write_text("".join(f"file '{p.name}'\n" for p in parts))
+    raw = work / "raw.mp4"
+    r = _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
+              "-movflags", "+faststart", str(raw)])
+    if r.returncode != 0:
+        raise RuntimeError(f"assemblage impossible : {r.stderr[-300:]}")
+    progress(88)
+    total = media.duration(raw) or t
+    final = work / "compilation.mp4"
+    mixed = False
+    try:
+        vpath = work / "voice.wav"
+        placed = narration(voice, total, vpath)
+        sfx = None
+        if whoosh or booms:
+            from .news import motion
+
+            sfx = motion.whoosh_track(whoosh, total, work / "sfx.wav", gain=SFX_GAIN, hits=booms)
+        cmd = mix_cmd(raw, final, total, vpath if placed else None, sfx, pick_music(), music, cfg.compil_loudnorm)
+        r = _run(cmd, timeout=3600)
+        mixed = r.returncode == 0 and final.exists()
+        if not mixed:
+            log.warning("Son de la compilation : mixage impossible (%s), son d'origine gardé.", r.stderr[-300:])
+    except Exception as e:
+        log.warning("Son de la compilation : mixage impossible (%s), son d'origine gardé.", e)
+    if mixed:
+        raw.unlink(missing_ok=True)
+    else:
+        raw.replace(final)
+    for p in parts:
+        p.unlink(missing_ok=True)
+    for p in work.glob("*.wav"):
+        p.unlink(missing_ok=True)
+    progress(100)
+    return final, starts, kept, intro
+
+
+def _progress(vid: int, pct: float) -> None:
+    try:
+        with db.session() as s:
+            v = s.get(Video, vid)
+            if v:
+                v.progress = round(min(100.0, max(0.0, pct)), 1)
+                v.updated_at = now()
+                s.add(v)
+                s.commit()
+    except Exception:
+        pass
+
+
+def make(kind: str, at: datetime | None = None, manual: bool = False) -> int | None:
+    """Monte une compilation pour ce type. Renvoie l'id de la vidéo, ou None (déjà faite, pas assez de Shorts)."""
+    key = manual_key(kind, at) if manual else week_key(kind, at)
     if exists(key):
         return None
     sel = pick(kind)
@@ -380,7 +1021,8 @@ def make(kind: str, at: datetime | None = None) -> int | None:
         cfg = get_settings()
         log.info("Compilation %s : pas assez de Shorts encore disponibles (il en faut %d, %d s au total)",
                  growth.KINDS[kind], cfg.compil_min, int(cfg.compil_min_seconds))
-        platforms._put("compil_skip:" + key, now().isoformat())
+        if not manual:
+            platforms._put("compil_skip:" + key, now().isoformat())
         return None
     items = order(kind, sel)
     with db.session() as s:
@@ -390,12 +1032,13 @@ def make(kind: str, at: datetime | None = None) -> int | None:
         vid = v.id
     work = get_settings().clips_dir / f"compil_{vid}"
     try:
-        path, starts, kept = render(kind, items, work, HEADERS.get(kind, ""))
-        title, desc, tags = texts(kind, kept, starts, at)
+        path, starts, kept, intro = render(kind, items, work, HEADERS.get(kind, ""), at,
+                                           progress=lambda p: _progress(vid, p))
+        hours = live_hours(get_settings().compil_days) if kind == "clip" else 0.0
+        style_name = choose_title_style(title_styles(kept, hours)) if kind == "clip" else ""
+        title, desc, tags = texts(kind, kept, starts, at, intro=intro, style_name=style_name, hours=hours)
         dur = media.duration(path)
-        best = max(kept, key=lambda x: x["views"])
-        thumbnail(Path(best["clip"].path), f"TOP {len(kept)}" if kind == "clip" else f"{len(kept)} histoires",
-                  "GTA 6 de la semaine" if kind == "clip" else growth.KINDS[kind], work / "thumb.jpg")
+        make_thumbnail(kind, kept, work / "thumb.jpg")
     except Exception as e:
         log.exception("Compilation %s impossible", growth.KINDS[kind])
         with db.session() as s:
@@ -404,9 +1047,10 @@ def make(kind: str, at: datetime | None = None) -> int | None:
             s.add(v)
             s.commit()
         return None
+    publish_at = now() if manual else max(now(), publish_time(at))
     with db.session() as s:
         v = s.get(Video, vid)
-        v.status, v.title, v.path, v.duration, v.error = "compil_ready", title, str(path), dur, ""
+        v.status, v.title, v.path, v.duration, v.error, v.progress = "compil_ready", title, str(path), dur, "", 100
         s.add(v)
         clip = Clip(video_id=vid, group=f"compil-{uuid.uuid4().hex[:8]}", start=0, end=dur, score=0.0, title=title,
                     description=desc, path=str(path), status="ready")
@@ -414,9 +1058,11 @@ def make(kind: str, at: datetime | None = None) -> int | None:
         s.commit()
         s.merge(ClipInfo(clip_id=clip.id, data=json.dumps({
             "kind": "compil", "of": kind, "title": title, "items": [x["clip"].id for x in kept],
-            "tags": tags, "duration": dur, "starts": starts}, ensure_ascii=False)))
+            "tags": tags, "duration": dur, "starts": starts, "intro": intro, "title_style": style_name,
+            "publish_at": publish_at.isoformat()}, ensure_ascii=False)))
         s.commit()
-    log.info("Compilation %s montée : %s (%d Shorts, %s)", growth.KINDS[kind], title, len(kept), stamp(dur))
+    log.info("Compilation %s montée : %s (%d Shorts, %s), mise en ligne %s", growth.KINDS[kind], title, len(kept),
+             stamp(dur), "dès que possible" if manual else f"à {get_settings().compil_publish_hour % 24} h")
     return vid
 
 
@@ -467,7 +1113,7 @@ def publish(video_id: int) -> bool:
         s.commit()
     log.info("Compilation publiée : %s (https://youtu.be/%s)", clip.title, remote)
     if cfg.notify_published:
-        notify.send(f"🎬 Compilation publiée (vidéo longue, heures de visionnage) : {clip.title}\n"
+        notify.send(f"🎬 Vidéo de la semaine publiée (vidéo longue, heures de visionnage) : {clip.title}\n"
                     f"https://youtu.be/{remote}")
     return True
 
@@ -478,6 +1124,18 @@ def pending() -> list[int]:
                                                   Video.status == "compil_ready")).all())
 
 
+def ready_to_publish(video_id: int) -> bool:
+    """Montée l'après-midi, mise en ligne à COMPIL_PUBLISH_HOUR (tout de suite pour « Monter maintenant »)."""
+    with db.session() as s:
+        clip = s.exec(select(Clip).where(Clip.video_id == video_id)).first()
+        info = s.get(ClipInfo, clip.id) if clip else None
+    try:
+        at = json.loads(info.data).get("publish_at") if info else None
+        return not at or datetime.fromisoformat(at) <= now()
+    except ValueError:
+        return True
+
+
 def run_once(at: datetime | None = None) -> None:
     if not _busy.acquire(blocking=False):
         return
@@ -486,13 +1144,13 @@ def run_once(at: datetime | None = None) -> None:
         if forced:
             platforms._put(NOW_KEY, None)
             if forced in growth.KINDS:
-                platforms._put("compil_skip:" + week_key(forced, at), None)
-                make(forced, at)
+                make(forced, at, manual=True)
         for kind in kinds():
             if due(kind, at):
                 make(kind, at)
         for vid in pending():
-            publish(vid)
+            if ready_to_publish(vid):
+                publish(vid)
     finally:
         _busy.release()
 
@@ -511,9 +1169,11 @@ def status() -> dict:
     with db.session() as s:
         last = s.exec(select(Video).where(col(Video.key).startswith(PREFIX))
                       .order_by(col(Video.created_at).desc()).limit(4)).all()
-    days = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
-    return {"on": enabled(), "when": f"{days[cfg.compil_day % 7]} à partir de {cfg.compil_hour} h",
-            "kinds": [growth.KINDS[k] for k in kinds()], "last": last}
+    days = " et ".join(DAYS[d] for d in weekdays())
+    return {"on": enabled(), "per_week": per_week(), "days": days,
+            "when": f"{days} à {cfg.compil_publish_hour % 24} h", "next": next_slot(_local() - timedelta(days=1)),
+            "kinds": [growth.KINDS[k] for k in kinds()], "last": last,
+            "target_min": round(cfg.compil_target_seconds / 60), "voice": cfg.compil_voice}
 
 
 def loop(stop: threading.Event) -> None:
