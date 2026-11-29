@@ -23,7 +23,7 @@ def _cleanup():
         for v in s.exec(select(Video)).all():
             s.delete(v)
         for k in (growth.MIX_KEY, growth.CHANNEL_KEY, growth.HIST_KEY, growth.SOURCES_KEY, compil.NOW_KEY,
-                  compil.ON_KEY):
+                  compil.ON_KEY, compil.FREQ_KEY):
             row = s.get(Setting, k)
             if row:
                 s.delete(row)
@@ -267,7 +267,8 @@ def test_weekly_compilation(monkeypatch, tmp_path):
     _cleanup()
     cfg = get_settings()
     for k, v in {"compil": True, "compil_min": 3, "compil_min_seconds": 3, "compil_max": 5, "compil_days": 7,
-                 "compil_day": 6, "compil_hour": 18}.items():
+                 "compil_day": 6, "compil_hour": 18, "compil_per_streamer": 0, "compil_intro": False,
+                 "compil_bumpers": False, "compil_outro": False, "compil_voice": False}.items():
         monkeypatch.setattr(cfg, k, v)
     sunday = datetime(2026, 11, 29, 18, 30, tzinfo=ZoneInfo("Europe/Paris"))
     with db.session() as s:
@@ -299,7 +300,7 @@ def test_weekly_compilation(monkeypatch, tmp_path):
         info = json.loads(s.get(ClipInfo, clip.id).data)
     assert video.status == "compil_ready" and 7 < video.duration < 9.5
     assert info["kind"] == "compil" and info["items"] == [ids[10], ids[50], ids[200], ids[500]]  # meilleur à la fin
-    assert clip.title.startswith("TOP 4 des meilleurs moments GTA 6 de la semaine (Domingo)")
+    assert clip.title == "TOP 4 des moments les plus FOUS de GTA 6 cette semaine (Domingo)"
     assert "0:00 #4 Domingo : Moment fou 0" in clip.description and "#1 Domingo : Moment fou 1" in clip.description
     assert "https://twitch.tv/domingo" in clip.description and "#GTA6" in clip.description
     assert compil.used_clips("clip") == set(ids.values())  # jamais deux fois dans une compilation
@@ -361,7 +362,7 @@ def test_stats_page_shows_growth(monkeypatch):
     client.cookies.set(mfa.SESSION_COOKIE, mfa.make_token("session", 3600))
     r = client.get("/stats")
     assert r.status_code == 200 and "Croissance de la chaîne" in r.text and "<b>9</b> abonnés" in r.text
-    assert "sub_confirmation=1" in r.text and "Actus : 12 vues" in r.text and "Compilations longues" in r.text
+    assert "sub_confirmation=1" in r.text and "Actus : 12 vues" in r.text and "Vidéo de la semaine" in r.text
     assert "quand la chaîne peut gagner de l'argent" in r.text and "€ par mois" in r.text
     r = client.post("/compil", data={"action": "now"}, follow_redirects=False)
     assert r.status_code in (302, 303) and platforms._get(compil.NOW_KEY) == "clip"

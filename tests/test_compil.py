@@ -1,0 +1,283 @@
+"""Vidéo de la semaine : sélection, 1 ou 2 par semaine, ouverture / cartes / voix off / fin, titres essayés,
+chapitres, mise en ligne le soir."""
+import json
+import random
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+from sqlmodel import select
+
+from app import compile as compil, compile_art as art, db
+from app.config import get_settings
+from app.models import Clip, ClipInfo, Post, PostStat, Source, Video, now
+from tests.test_growth import _cleanup, _mp4, _video
+
+PARIS = ZoneInfo("Europe/Paris")
+
+
+def _settings(monkeypatch, **extra):
+    cfg = get_settings()
+    base = {"compil": True, "compil_min": 3, "compil_min_seconds": 3, "compil_max": 8, "compil_days": 7,
+            "compil_day": 6, "compil_day2": 2, "compil_hour": 15, "compil_publish_hour": 18, "compil_per_week": 2,
+            "compil_per_streamer": 3, "compil_target_seconds": 0, "compil_intro": False, "compil_bumpers": False,
+            "compil_outro": False, "compil_voice": False, "compil_music": False}
+    for k, v in {**base, **extra}.items():
+        monkeypatch.setattr(cfg, k, v)
+    return cfg
+
+
+def _shorts(tmp_path, specs, seconds=2):
+    """specs : [(streamer, vues, infos)] → ids des clips, dans l'ordre."""
+    ids = []
+    with db.session() as s:
+        srcs = {}
+        for k, (name, views, info) in enumerate(specs):
+            if name not in srcs:
+                src = Source(name=name, platform="twitch", url=f"https://twitch.tv/{name.lower()}")
+                s.add(src)
+                s.commit()
+                srcs[name] = src.id
+            v = _video(s, f"compil-t:{k}", source_id=srcs[name])
+            c = Clip(video_id=v.id, group=f"cg{k}", start=0, end=seconds, score=1, title=f"Moment {k} de {name}",
+                     path=str(_mp4(tmp_path / f"s{k}.mp4", seconds)))
+            s.add(c)
+            s.commit()
+            s.add(ClipInfo(clip_id=c.id, data=json.dumps(info or {})))
+            p = Post(clip_id=c.id, platform="youtube", status="published", remote_id=f"y{k}",
+                     published_at=now() - timedelta(days=2))
+            s.add(p)
+            s.commit()
+            s.add(PostStat(post_id=p.id, views=views))
+            s.commit()
+            ids.append(c.id)
+    return ids
+
+
+def test_twice_a_week_slots(monkeypatch):
+    _cleanup()
+    _settings(monkeypatch)
+    wed = datetime(2026, 12, 2, 16, 0, tzinfo=PARIS)
+    sun = datetime(2026, 12, 6, 16, 0, tzinfo=PARIS)
+    assert compil.per_week() == 2 and compil.weekdays() == [2, 6]
+    assert compil.week_key("clip", sun) == "compil:clip:2026-W49"  # même clé qu'avant le 2e jour
+    assert compil.week_key("clip", wed) == "compil:clip:2026-W49-d2"
+    assert compil.due("clip", wed) and compil.due("clip", sun)
+    assert not compil.due("clip", wed.replace(hour=14))  # montée à partir de 15 h
+    assert not compil.due("clip", wed + timedelta(days=1))
+    assert compil.next_label(wed) == "dimanche" and compil.next_label(sun) == "mercredi"
+    compil.set_per_week(1)
+    assert compil.weekdays() == [6] and not compil.due("clip", wed) and compil.due("clip", sun)
+    assert compil.next_label(sun) == "dimanche prochain"
+    # mise en ligne le soir du créneau (18 h de Paris = 17 h UTC en hiver)
+    assert compil.publish_time(wed) == datetime(2026, 12, 2, 17, 0)
+    _cleanup()
+
+
+def test_frequency_buttons(monkeypatch):
+    _cleanup()
+    from fastapi.testclient import TestClient
+
+    from app.web import main, mfa
+    _settings(monkeypatch)
+    client = TestClient(main.app)
+    client.cookies.set(mfa.SESSION_COOKIE, mfa.make_token("session", 3600))
+    r = client.post("/compil", data={"action": "freq1"}, follow_redirects=False)
+    assert r.status_code in (302, 303) and compil.per_week() == 1
+    assert "Passer à 2 par semaine" in client.get("/stats").text
+    client.post("/compil", data={"action": "freq2"}, follow_redirects=False)
+    assert compil.per_week() == 2
+    page = client.get("/stats").text
+    assert "2 fois par semaine" in page and "mercredi et dimanche à 18 h" in page and "Passer à 1 par semaine" in page
+    _cleanup()
+
+
+def test_rate_and_variety(monkeypatch, tmp_path):
+    _cleanup()
+    cfg = _settings(monkeypatch, compil_per_streamer=2, compil_min=4)
+    # Ana a les 3 meilleurs Shorts : 2 au plus, sauf s'il n'y a pas assez de Shorts
+    ids = _shorts(tmp_path, [("Ana", 900, {}), ("Ana", 800, {}), ("Ana", 700, {}), ("Bob", 100, {}),
+                             ("Cid", 50, {}), ("Dan", 10, {})])
+    sel = compil.pick("clip")
+    assert [x["clip"].id for x in sel] == [ids[0], ids[1], ids[3], ids[4], ids[5]]
+    monkeypatch.setattr(cfg, "compil_min", 6)
+    assert len(compil.pick("clip")) == 6  # pas assez de variété : on complète avec les meilleurs écartés
+    # un Short d'il y a 8 h n'a pas fini sa course : ses vues comptent plus
+    young, old = {"views": 300, "age_h": 8.0}, {"views": 400, "age_h": 72.0}
+    assert compil.age_boost(8) > compil.age_boost(72) == 1.0
+    items = [{**young, "clip": Clip(id=1, video_id=1, group="a", start=0, end=1, score=1), "stat": None},
+             {**old, "clip": Clip(id=2, video_id=1, group="b", start=0, end=1, score=1), "stat": None},
+             {"views": 10, "age_h": 72.0, "clip": Clip(id=3, video_id=1, group="c", start=0, end=1, score=1),
+              "stat": None}]
+    compil.rate(items)
+    assert items[0]["rank"] > items[1]["rank"] > items[2]["rank"]
+    # rétention et interactions comptent aussi
+    st = [PostStat(post_id=1, views=500, likes=50, avg_view_pct=80), PostStat(post_id=2, views=500, likes=1,
+                                                                             avg_view_pct=30),
+          PostStat(post_id=3, views=500, likes=5, avg_view_pct=50)]
+    items = [{"views": 500, "age_h": 72.0, "stat": s, "clip": Clip(id=i, video_id=1, group=str(i), start=0, end=1,
+                                                                    score=1)} for i, s in enumerate(st)]
+    compil.rate(items)
+    assert items[0]["rank"] > items[2]["rank"] > items[1]["rank"]
+    _cleanup()
+
+
+def test_title_styles_rotate_then_keep_the_best(monkeypatch):
+    _cleanup()
+    assert compil.choose_title_style(["top", "gta"]) == "top"  # jamais essayée : d'abord
+    with db.session() as s:
+        for k, (name, views) in enumerate([("top", 100), ("top", 120), ("gta", 900)]):
+            v = _video(s, f"compil:clip:2026-W4{k}")
+            c = Clip(video_id=v.id, group=f"T{k}", start=0, end=600, score=0, title="TOP")
+            s.add(c)
+            s.commit()
+            s.add(ClipInfo(clip_id=c.id, data=json.dumps({"kind": "compil", "title_style": name})))
+            p = Post(clip_id=c.id, platform="youtube_long", status="published", remote_id=f"L{k}",
+                     published_at=now() - timedelta(days=5))
+            s.add(p)
+            s.commit()
+            s.add(PostStat(post_id=p.id, views=views))
+            s.commit()
+    assert compil.choose_title_style(["top", "gta", "hook"]) == "hook"
+    rng = random.Random(1)
+    picks = [compil.choose_title_style(["top", "gta"], rng) for _ in range(40)]
+    assert picks.count("gta") > 20 and "top" in picks  # la meilleure, et l'autre retentée de temps en temps
+    items = [{"clip": Clip(id=1, video_id=1, group="a", start=0, end=1, title="Il vole un AVION 😱 #GTA6"),
+              "info": {"hook": "IL VOLE UN AVION EN PLEIN BRAQUAGE"}, "rank": 1.0, "views": 1}] * 12
+    assert compil.clip_title("hook", items, ["Ana"], 0) == \
+        "Il vole un avion en plein braquage… et 11 autres moments FOUS sur GTA 6 (Ana)"
+    assert compil.clip_title("hours", items, [], 131.6).startswith("132 h de lives GTA 6 en une semaine")
+    assert len(compil.clip_title("top", items, ["Un très long pseudo"] * 9, 0)) <= 100
+    _cleanup()
+
+
+def _fake_voice():
+    said = []
+
+    def synth(text, rate=1.0, pitch=0):
+        said.append(text)
+        sr = 22050
+        t = np.arange(int(0.4 * sr)) / sr
+        return (0.5 * np.sin(2 * np.pi * 200 * t)).astype(np.float32), sr
+
+    synth.said = said
+    return synth
+
+
+def test_weekly_video_full_show(monkeypatch, tmp_path):
+    """Ouverture (flashs + carte titre), cartes numérotées, voix off, musique, fin, chapitres, miniature."""
+    _cleanup()
+    _settings(monkeypatch, compil_intro=True, compil_bumpers=True, compil_outro=True, compil_voice=True,
+              compil_music=True)
+    monkeypatch.setattr(compil, "INTRO_MIN", 3.0)
+    monkeypatch.setattr(compil, "TITLE_MIN", 1.0)
+    monkeypatch.setattr(compil, "COLD_SECONDS", 0.6)
+    monkeypatch.setattr(compil, "BUMPER_SECONDS", 0.5)
+    monkeypatch.setattr(compil, "BUMPER_LONG", 0.6)
+    monkeypatch.setattr(compil, "OUTRO_SECONDS", 1.5)
+    synth = _fake_voice()
+    monkeypatch.setattr(compil, "voice_synth", lambda: synth)
+    music = tmp_path / "music.wav"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=f=330:duration=3", str(music)],
+                   check=True)
+    monkeypatch.setattr(compil, "pick_music", lambda: music)
+    monkeypatch.setattr(art.style, "twitch_avatar", lambda *a, **k: None)
+    ids = _shorts(tmp_path, [("Ana", 50, {"thumb_frame0": True}), ("Bob", 500, {"teaser": True}),
+                             ("Cid", 200, {}), ("Ana", 10, {})], seconds=3)
+    at = datetime(2026, 12, 2, 16, 0, tzinfo=PARIS)
+    vid = compil.make("clip", at)
+    assert vid
+    with db.session() as s:
+        video = s.get(Video, vid)
+        clip = s.exec(select(Clip).where(Clip.video_id == vid)).first()
+        info = json.loads(s.get(ClipInfo, clip.id).data)
+    assert video.key == "compil:clip:2026-W49-d2" and video.status == "compil_ready" and video.progress == 100
+    assert info["items"] == [ids[3], ids[0], ids[2], ids[1]]  # compte à rebours, le meilleur à la fin
+    assert info["intro"] >= 3.0 and info["starts"][0] == info["intro"]
+    # 4 moments (~3 s, le 1er sans sa 1re image) + 4 cartes + ouverture + fin
+    assert video.duration > 11.9 + 0.5 * 3 + 0.6 + info["intro"] + 1.4
+    assert info["title_style"] == "top" and info["publish_at"] == "2026-12-02T17:00:00"
+    assert synth.said[0].startswith("Cette semaine sur GTA 6") and "Numéro 4, Ana." in synth.said
+    assert synth.said[1:5] == ["Numéro 4, Ana.", "Numéro 3, Ana.", "Numéro 2, Cid.", "Et le numéro 1 de la semaine, Bob !"]
+    assert "prochain top, dimanche" in synth.said[-1]
+    assert "0:00 #4 Moment 3 de Ana" in clip.description  # ouverture < 10 s : pas de chapitre « Intro »
+    assert "#1 Moment 1 de Bob" in clip.description and "mercredi et dimanche à 18 h" in clip.description
+    assert Path(video.path).with_name("thumb.jpg").is_file()
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                            video.path], capture_output=True, text=True).stdout.split()
+    assert probe == ["video", "audio"] or sorted(probe) == ["audio", "video"]
+    assert not list(Path(video.path).parent.glob("*.wav")) and not list(Path(video.path).parent.glob("seg_*"))
+    # mise en ligne le soir seulement ; « Monter maintenant » part dès qu'elle est prête
+    monkeypatch.setattr(compil, "now", lambda: datetime(2026, 12, 2, 15, 0))
+    assert not compil.ready_to_publish(vid)
+    monkeypatch.setattr(compil, "now", lambda: datetime(2026, 12, 2, 17, 1))
+    assert compil.ready_to_publish(vid)
+    _cleanup()
+
+
+def test_chapters_and_tags():
+    items = [{"clip": Clip(id=i, video_id=1, group=str(i), start=0, end=1, title=f"Moment {i}"),
+              "info": {}, "views": 10 * i, "rank": i / 10, "streamer": n, "channel": "", "label": f"#{3 - i}"}
+             for i, n in enumerate(["Mister_V", "Ana", "Bob"])]
+    items[0]["clip"].title = "Mister V vole une voiture"
+    title, desc, tags = compil.texts("clip", items, [11.0, 60.0, 120.0], intro=11.0, style_name="gta", hours=42)
+    lines = desc.splitlines()
+    i = lines.index("Chapitres :")
+    assert lines[i + 1] == "0:00 Intro" and lines[i + 2] == "0:11 #3 Mister V vole une voiture"
+    assert lines[i + 4] == "2:00 #1 Bob : Moment 2"
+    assert title.startswith("GTA 6 : les 3 moments les plus fous de la semaine (Bob, Ana, Mister_V)")
+    assert "42 h de lives" in desc and sum(len(t) + 3 for t in tags) <= 480 and "Bob" in tags
+
+
+def test_mix_falls_back_to_original_sound(monkeypatch, tmp_path):
+    """Si le mixage échoue (ffmpeg trop ancien…), la vidéo garde le son d'origine."""
+    _cleanup()
+    _settings(monkeypatch)
+    _shorts(tmp_path, [("Ana", 30, {}), ("Bob", 20, {}), ("Cid", 10, {})])
+    monkeypatch.setattr(compil, "mix_cmd", lambda *a, **k: ["ffmpeg", "-v", "error", "-i", "/nonexistent"])
+    vid = compil.make("clip", datetime(2026, 12, 6, 16, 0, tzinfo=PARIS), manual=True)
+    with db.session() as s:
+        video = s.get(Video, vid)
+    assert video.status == "compil_ready" and 5.5 < video.duration < 6.5 and Path(video.path).is_file()
+    assert compil.ready_to_publish(vid)  # manuelle : en ligne dès que possible
+    assert compil.make("clip", datetime(2026, 12, 6, 16, 0, tzinfo=PARIS), manual=True) is None  # Shorts déjà pris
+    _cleanup()
+
+
+def test_art_cards(tmp_path):
+    from PIL import Image
+
+    still = Image.new("RGB", (1080, 1000), (40, 90, 160))
+    out = art.bumper("#12", "Le podium", "Ana", None, still, art.accent(3), 0.4, tmp_path / "b.mp4")
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                                str(out)], capture_output=True, text=True).stdout)
+    assert 0.3 < dur < 0.6
+    png = art.panel(tmp_path / "p.png", "Top GTA 6", "#7", "Il vole un AVION en plein braquage", "Ana", None,
+                    art.accent(7), 3, 15, tease="Le n°1 arrive bientôt", platform="twitch")
+    assert Image.open(png).size == (1920, 1080)
+    thumb = art.thumbnail(still, still.crop((0, 0, 400, 300)), "TOP 15", "Il vole un AVION", "GTA 6",
+                          tmp_path / "t.jpg")
+    assert Image.open(thumb).size == (1280, 720)
+    assert art.accent(1) == art.GOLD and art.accent(2) == art.SILVER and art.accent(3) == art.BRONZE
+
+
+def test_gta_only(monkeypatch, tmp_path):
+    """Que des moments GTA : ni actus, ni histoires, ni autre jeu (demande du 29/11)."""
+    _cleanup()
+    cfg = _settings(monkeypatch, compil_min=1, compil_min_seconds=1)
+    monkeypatch.setattr(cfg, "compil_kinds", "clip,news,story")
+    assert compil.kinds() == ["clip"]
+    assert compil.is_gta("GTA 6 RP", "Il vole un avion", {})
+    assert compil.is_gta("Soirée chill", "Il braque la banque de Vice City", {"text": "on est sur GTA 6 là"})
+    assert not compil.is_gta("GTA 6 RP", "Top 1 sur Fortnite", {})
+    assert not compil.is_gta("Valorant puis GTA RP", "Ace incroyable", {"text": "le clutch"})
+    assert not compil.is_gta("Just Chatting", "Il réagit à une vidéo", {})
+    ids = _shorts(tmp_path, [("Ana", 900, {}), ("Bob", 800, {})])
+    with db.session() as s:
+        s.get(Clip, ids[0]).title = "Il gagne sur Minecraft"
+        s.add(s.get(Clip, ids[0]))
+        s.commit()
+    assert [x["clip"].id for x in compil.candidates("clip", 7)] == [ids[1]]
+    _cleanup()
