@@ -306,3 +306,38 @@ def test_detect_gpu_from_whisper_log():
            "| uma: 0 | fp16: 1 | warp size: 64\nwhisper_init_with_params_no_state: use gpu = 1\n")
     assert tower.detect_gpu(log) == "AMD Radeon RX 6700 XT (AMD proprietary driver)"
     assert tower.detect_gpu("whisper_init: use gpu = 0\n") == ""
+
+
+def test_words_drifted_by_vad_are_fitted_back_into_their_sentence():
+    words = [{"start": 1300.0, "end": 1300.5, "word": "Il"}, {"start": 1300.6, "end": 1301.4, "word": "part"}]
+    seg = gpu._clean_segment({"start": 1200.0, "end": 1201.5, "text": "Il part", "words": words})
+    assert seg["words"][0]["start"] == 1200.0 and seg["words"][-1]["end"] <= 1201.5
+    assert seg["words"][1]["start"] > seg["words"][0]["start"]
+    ok = [{"start": 1200.1, "end": 1200.5, "word": "Il"}]
+    assert gpu._clean_segment({"start": 1200.0, "end": 1201.5, "text": "Il", "words": ok})["words"] == ok
+
+
+def test_ai_question_running_long_is_kept_while_tower_online(monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "gpu_token", "t")
+    monkeypatch.setattr(cfg, "gpu_offline_after", 60)
+    _fake_presence({"llm": "qwen2.5:14b"})
+    real_get, calls = gpu.get, []
+
+    def tower(job_id):
+        job = real_get(job_id)
+        calls.append(1)
+        if job.status == "queued":
+            gpu.claim("T", ["llm"])
+            from sqlmodel import update
+            from app import db
+            with db.session() as s:  # chargement du modèle : aucun signe de vie depuis 10 min
+                s.exec(update(GpuJob).where(GpuJob.id == job_id).values(heartbeat_at=now().replace(year=2020)))
+                s.commit()
+        elif len(calls) > 3:
+            gpu.finish(job_id, "T", {"response": "ok"})
+        return real_get(job_id)
+
+    monkeypatch.setattr(gpu, "get", tower)
+    monkeypatch.setattr(gpu.time, "sleep", lambda s: None)
+    assert gpu.ask("q", {}, True, 600) == "ok"
