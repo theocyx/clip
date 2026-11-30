@@ -227,3 +227,9 @@ python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 ```
 
 Structure : `app/pipeline` (téléchargement, transcription, détection, sous-titres, rendu), `app/publish` (YouTube, TikTok), `app/worker.py` (tâches de fond), `app/web` (interface).
+
+## Tour gaming (calculs lourds sur un PC Windows)
+
+Un PC avec une bonne carte graphique peut faire la transcription (Whisper large-v3) et répondre aux questions à l'IA
+(qwen2.5:14b) à la place du serveur quand il est allumé ; éteint, le serveur reprend tout seul. Installation en une
+commande : voir [tower/README.md](tower/README.md). Réglages : `GPU_TOKEN`, `GPU_LLM`, `GPU_WAIT_HOURS`.

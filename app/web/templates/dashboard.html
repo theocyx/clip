@@ -48,6 +48,14 @@
     · IA (Ollama) :
     {% if h.ollama is none %}<span class="mut">—</span>{% elif h.ollama %}<span class="ok">ok</span>{% else %}<span class="err">injoignable</span>{% endif %}
     · Plantages (24 h) : <span class="{{ 'err' if h.crashes else 'ok' }}">{{ h.crashes }}</span></p>
+  {% if tower.enabled %}
+  <p>🎮 Tour gaming :
+    {% if tower.online %}<span class="ok">allumée</span>
+      <span class="mut">({{ tower.name }}{% if tower.whisper %} · Whisper {{ tower.whisper }}{% endif %}{% if tower.llm %} · IA {{ tower.llm }}{% endif %})</span>
+      {% if tower.running %} · transcription en cours {{ tower.running.progress|round|int }} %{% endif %}
+    {% else %}<span class="mut">éteinte{% if tower.seen %} (vue le {{ tower.seen|local }}){% endif %} : le serveur calcule seul</span>{% endif %}
+    · 24 h : {{ tower.done_24h }} calcul(s) dont {{ tower.transcribed_24h }} transcription(s){% if tower.lost_24h %}, <span class="err">{{ tower.lost_24h }} repris par le serveur</span>{% endif %}</p>
+  {% endif %}
   <p class="mut">Alerte par notification si disque &gt; {{ h.cfg.health_disk_pct|int }} %, CPU &gt; {{ h.cfg.health_temp_max|int }} °C, mémoire &gt; {{ h.cfg.health_ram_pct|int }} % ou service planté{% if not h.cfg.health %} (alertes désactivées : HEALTH=false){% endif %}.</p>
 </div>
 <div class="card">

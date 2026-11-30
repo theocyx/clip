@@ -9,6 +9,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY tower ./tower
 
 ENV DATA_DIR=/data PYTHONUNBUFFERED=1 TZ=Europe/Paris
 VOLUME /data
