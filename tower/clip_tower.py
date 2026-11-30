@@ -386,6 +386,14 @@ def single_instance(port: int = 47613):
     return sock
 
 
+def detect_gpu(log_txt: str) -> str:
+    """Carte graphique annoncée par whisper.cpp (« ggml_vulkan: 0 = AMD Radeon RX 6700 XT | uma: 0 … »)."""
+    for ln in log_txt.splitlines():
+        if "ggml_vulkan" in ln and "=" in ln:
+            return ln.split("=", 1)[1].split("|")[0].strip()
+    return ""
+
+
 def check(cfg: dict) -> int:
     ok = True
     print(f"Serveur : {cfg['server'] or '(vide)'}")
@@ -399,10 +407,12 @@ def check(cfg: dict) -> int:
             with wave.open(str(wav), "wb") as w:
                 w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000), w.writeframes(b"\0\0" * 32000)
             t0 = time.monotonic()
-            r = subprocess.run(whisper_cmd(cfg, wav, Path(tmp) / "out", {"language": "fr"}, flags),
+            # sans -np : whisper.cpp écrit alors quelle carte graphique il utilise
+            cmd = [c for c in whisper_cmd(cfg, wav, Path(tmp) / "out", {"language": "fr"}, flags) if c != "-np"]
+            r = subprocess.run(cmd,
                                capture_output=True, text=True, errors="replace")
             log_txt = (r.stderr or "") + (r.stdout or "")
-            gpu = next((ln.strip() for ln in log_txt.splitlines() if "vulkan" in ln.lower() and "device" in ln.lower()), "")
+            gpu = detect_gpu(log_txt)
             print(f"Test Whisper : {'ok' if r.returncode == 0 else 'ÉCHEC'} en {time.monotonic() - t0:.1f} s"
                   f" — carte graphique : {gpu or 'non détectée (calcul sur le processeur)'}")
             ok &= r.returncode == 0
