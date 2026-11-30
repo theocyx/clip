@@ -143,7 +143,7 @@ if (-not $ready -and -not $CpuWhisper) {
             if ($vs) {
                 # Build Tools déjà là (2022, 2026…) mais sans le compilateur C++ : on l'y ajoute
                 Write-Host "    ajout du compilateur C++ à $vs…"
-                Start-Process -Wait "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart"
+                Start-Process -Verb RunAs -Wait "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart"
             } else {
                 Winget-Install "Microsoft.VisualStudio.2022.BuildTools" @("--override", "--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended")
             }
