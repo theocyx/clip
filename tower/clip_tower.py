@@ -1,0 +1,447 @@
+"""Clip – tour gaming : fait les gros calculs du serveur Clip sur la carte graphique de ce PC.
+
+Tourne en fond sous Windows (lancé à l'ouverture de session par install.ps1). Toutes les 3 s il demande au serveur
+s'il y a du travail :
+- transcription : Whisper large-v3 (whisper.cpp, carte graphique via Vulkan) ;
+- question à l'IA : Ollama avec un modèle plus gros que celui du serveur (qwen2.5:14b par défaut).
+
+Si ce PC s'éteint ou se met en veille au milieu d'un calcul, le serveur s'en rend compte et termine lui-même.
+Aucune dépendance : Python 3.10+ seul (bibliothèque standard).
+
+    python clip_tower.py            # travaille en continu
+    python clip_tower.py --check    # vérifie la configuration puis s'arrête
+    python clip_tower.py --idle 30  # s'arrête après 30 min sans travail (tâche « une fois par jour »)
+"""
+from __future__ import annotations
+
+import argparse
+import array
+import json
+import logging
+import logging.handlers
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+
+HOME = Path(os.environ.get("CLIP_TOWER_HOME") or Path(__file__).resolve().parent)
+CONFIG = HOME / "config.json"
+log = logging.getLogger("tour")
+
+DEFAULTS = {
+    "server": "",  # ex. https://debian13.tail5aaaeb.ts.net
+    "token": "",  # GPU_TOKEN du .env du serveur
+    "name": platform.node() or "tour",
+    "whisper_cli": str(HOME / "whisper" / "whisper-cli.exe"),
+    "whisper_model": str(HOME / "models" / "ggml-large-v3-q5_0.bin"),
+    "vad_model": str(HOME / "models" / "ggml-silero-v5.1.2.bin"),
+    "ffmpeg": "ffmpeg",
+    "threads": 4,
+    "ollama_url": "http://127.0.0.1:11434",
+    "llm_model": "qwen2.5:14b",
+    "poll_seconds": 3,
+    "chunk_seconds": 600,
+}
+CHUNK_SEARCH = 15.0  # la coupure entre deux morceaux se fait sur le passage le plus calme des 15 dernières s
+
+
+class Cancelled(Exception):
+    """Le serveur a repris le calcul (ce PC a mis trop de temps à répondre)."""
+
+
+def load_config(path: Path = CONFIG) -> dict:
+    cfg = dict(DEFAULTS)
+    if path.exists():
+        cfg.update(json.loads(path.read_text(encoding="utf-8-sig")))
+    cfg["server"] = cfg["server"].rstrip("/")
+    return cfg
+
+
+# ---------- Échanges avec le serveur ----------
+
+class Server:
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.base = cfg["server"] + "/api/gpu"
+
+    def _req(self, method: str, path: str, body: dict | None = None, timeout: float = 60):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.cfg['token']}", "Content-Type": "application/json",
+            "User-Agent": "clip-tower"})
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    def post(self, path: str, body: dict, timeout: float = 60) -> dict:
+        body = {"name": self.cfg["name"], **body}
+        with self._req("POST", path, body, timeout) as r:
+            return json.loads(r.read() or b"{}")
+
+    def download(self, job_id: int, dest: Path) -> Path:
+        with self._req("GET", f"/jobs/{job_id}/input", timeout=120) as r, open(dest, "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        return dest
+
+
+# ---------- Ce que ce PC sait faire ----------
+
+def whisper_flags(cfg: dict) -> str:
+    """Texte de l'aide de whisper-cli (pour n'utiliser que les options que cette version connaît)."""
+    try:
+        r = subprocess.run([cfg["whisper_cli"], "--help"], capture_output=True, text=True, timeout=30,
+                           errors="replace", creationflags=_NO_WINDOW)
+        return (r.stdout or "") + (r.stderr or "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def ollama_models(cfg: dict) -> list[str]:
+    try:
+        with urllib.request.urlopen(cfg["ollama_url"].rstrip("/") + "/api/tags", timeout=5) as r:
+            return [m.get("name", "") for m in json.loads(r.read()).get("models", [])]
+    except (OSError, ValueError):
+        return []
+
+
+def capabilities(cfg: dict) -> dict:
+    caps = {}
+    if Path(cfg["whisper_cli"]).exists() and Path(cfg["whisper_model"]).exists() and shutil.which(cfg["ffmpeg"]):
+        caps["transcribe"] = Path(cfg["whisper_model"]).stem.removeprefix("ggml-")
+    want = cfg.get("llm_model") or ""
+    if want and any(m in (want, want + ":latest") for m in ollama_models(cfg)):
+        caps["llm"] = want
+    return caps
+
+
+# ---------- Question à l'IA ----------
+
+def run_llm(cfg: dict, payload: dict) -> dict:
+    body = {"model": cfg["llm_model"], "prompt": payload["prompt"], "stream": False,
+            "options": payload.get("options") or {}, "keep_alive": "30m"}
+    if payload.get("json"):
+        body["format"] = "json"
+    req = urllib.request.Request(cfg["ollama_url"].rstrip("/") + "/api/generate", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=float(payload.get("timeout") or 600)) as r:
+        return {"response": json.loads(r.read())["response"]}
+
+
+def unload_llm(cfg: dict) -> None:
+    """Décharge le modèle d'IA de la carte graphique (12 Go ne suffisent pas pour lui et Whisper à la fois)."""
+    if not cfg.get("llm_model"):
+        return
+    try:
+        req = urllib.request.Request(cfg["ollama_url"].rstrip("/") + "/api/generate", data=json.dumps(
+            {"model": cfg["llm_model"], "keep_alive": 0}).encode(), headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=30).close()
+    except (OSError, ValueError):
+        pass
+
+
+# ---------- Transcription ----------
+
+def wav_info(path: Path) -> tuple[int, int]:
+    with wave.open(str(path), "rb") as w:
+        return w.getframerate(), w.getnframes()
+
+
+def read_frames(path: Path, start: float, end: float) -> tuple[bytes, int]:
+    with wave.open(str(path), "rb") as w:
+        sr = w.getframerate()
+        w.setpos(min(w.getnframes(), int(start * sr)))
+        return w.readframes(max(0, int((end - start) * sr))), sr
+
+
+def cut_point(path: Path, start: float, end: float) -> float:
+    """Fin du morceau placée sur le passage le plus calme juste avant `end` (évite de couper un mot)."""
+    a = max(start + 1, end - CHUNK_SEARCH)
+    raw, sr = read_frames(path, a, end)
+    samples = array.array("h")
+    samples.frombytes(raw[: len(raw) // 2 * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    win = max(1, sr // 10)
+    n = len(samples) // win
+    if n < 2:
+        return end
+    energy = [sum(x * x for x in samples[i * win:(i + 1) * win]) for i in range(n)]
+    best = min(range(n), key=energy.__getitem__)
+    return a + (best + 0.5) * (end - a) / n
+
+
+def write_chunk(src: Path, start: float, end: float, dest: Path) -> Path:
+    raw, sr = read_frames(src, start, end)
+    with wave.open(str(dest), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(raw)
+    return dest
+
+
+def _text(tokens: list[str]) -> str:
+    """Recolle les morceaux de texte de whisper.cpp (un caractère accentué peut être coupé entre deux jetons)."""
+    return "".join(tokens).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+def parse_whisper_json(raw: bytes, offset: float) -> list[dict]:
+    """Sortie « -ojf » de whisper-cli → [{start, end, text, words: [{start, end, word}]}] en secondes absolues."""
+    data = json.loads(raw.decode("utf-8", "surrogateescape"))
+    out = []
+    for seg in data.get("transcription", []):
+        words, cur = [], None
+        for tok in seg.get("tokens", []):
+            t = tok.get("text", "")
+            if not t or t.startswith("[_") or (t.startswith("[") and t.endswith("]")):
+                continue  # jetons spéciaux ([_BEG_], [_TT_123]…)
+            a, b = tok.get("offsets", {}).get("from", 0) / 1000, tok.get("offsets", {}).get("to", 0) / 1000
+            if cur is None or t[:1].isspace():
+                cur = {"start": a, "end": b, "parts": [t]}
+                words.append(cur)
+            else:
+                cur["parts"].append(t)
+                cur["end"] = max(cur["end"], b)
+        text = _text([seg.get("text", "")]).strip()
+        if not text:
+            continue
+        o = seg.get("offsets", {})
+        item = {"start": round(offset + o.get("from", 0) / 1000, 3), "end": round(offset + o.get("to", 0) / 1000, 3),
+                "text": text, "words": []}
+        for w in words:
+            word = _text(w["parts"]).strip()
+            if word:
+                item["words"].append({"start": round(offset + w["start"], 3), "end": round(offset + w["end"], 3),
+                                      "word": word})
+        out.append(item)
+    return out
+
+
+def whisper_cmd(cfg: dict, wav: Path, out_base: Path, payload: dict, flags: str) -> list[str]:
+    cmd = [cfg["whisper_cli"], "-m", cfg["whisper_model"], "-f", str(wav), "-of", str(out_base), "-ojf",
+           "-t", str(cfg["threads"]), "-l", payload.get("language") or "auto"]
+    if "--no-prints" in flags:
+        cmd.append("-np")
+    if payload.get("prompt") and "--prompt" in flags:
+        cmd += ["--prompt", payload["prompt"]]
+    if "--suppress-nst" in flags:
+        cmd.append("-sns")  # pas de « [Musique] », « (rires) »… inventés
+    if "--vad" in flags and Path(cfg.get("vad_model") or "").exists():
+        cmd += ["--vad", "-vm", cfg["vad_model"]]  # saute les silences : moins d'hallucinations, plus rapide
+    return cmd
+
+
+def to_wav(cfg: dict, src: Path, dest: Path) -> Path:
+    r = subprocess.run([cfg["ffmpeg"], "-y", "-v", "error", "-i", str(src), "-ac", "1", "-ar", "16000",
+                        "-c:a", "pcm_s16le", str(dest)], capture_output=True, text=True, errors="replace",
+                       creationflags=_NO_WINDOW)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg : {r.stderr[-400:]}")
+    return dest
+
+
+def run_transcribe(cfg: dict, srv: Server, job: dict, between=None) -> dict:
+    """Transcrit l'audio du calcul morceau par morceau ; chaque morceau fini est envoyé au serveur aussitôt
+    (s'il faut reprendre ailleurs, rien n'est perdu). `between()` est appelé entre deux morceaux."""
+    payload, jid = job["payload"], job["id"]
+    offset = float(payload.get("start") or 0)
+    flags = whisper_flags(cfg)
+    with tempfile.TemporaryDirectory(prefix="clip_tower_") as tmp:
+        tmp = Path(tmp)
+        unload_llm(cfg)
+        audio = srv.download(jid, tmp / "audio.ogg")
+        wav = to_wav(cfg, audio, tmp / "audio.wav")
+        audio.unlink(missing_ok=True)
+        sr, frames = wav_info(wav)
+        length = frames / sr
+        pos, chunk, t0 = 0.0, float(cfg["chunk_seconds"]), time.monotonic()
+        log.info("Transcription %d : %d min d'audio", jid, length // 60)
+        while pos < length - 0.5:
+            end = length if length - pos <= chunk + CHUNK_SEARCH else cut_point(wav, pos, pos + chunk)
+            part = write_chunk(wav, pos, end, tmp / "chunk.wav")
+            out_base = tmp / "chunk"
+            r = subprocess.run(whisper_cmd(cfg, part, out_base, payload, flags), capture_output=True, text=True,
+                               errors="replace", creationflags=_NO_WINDOW)
+            js = out_base.with_suffix(".json")
+            if r.returncode != 0 or not js.exists():
+                raise RuntimeError(f"whisper-cli : {(r.stderr or r.stdout)[-600:]}")
+            segs = parse_whisper_json(js.read_bytes(), offset + pos)
+            js.unlink()
+            pos = end
+            reply = srv.post(f"/jobs/{jid}/progress", {"pct": pos * 100 / length, "segments": segs,
+                                                       "done": offset + pos})
+            if reply.get("cancel"):
+                raise Cancelled()
+            speed = pos / max(1.0, time.monotonic() - t0)
+            log.info("Transcription %d : %d / %d min (×%.0f temps réel)", jid, pos // 60, length // 60, speed)
+            if between and reply.get("pending_llm"):
+                between()
+    return {"seconds": round(time.monotonic() - t0, 1)}
+
+
+# ---------- Boucle principale ----------
+
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def keep_awake(on: bool) -> None:
+    """Empêche la mise en veille de Windows pendant un calcul (la veille normale revient après)."""
+    if os.name != "nt":
+        return
+    import ctypes
+    flags = 0x80000000 | (0x00000001 if on else 0)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    ctypes.windll.kernel32.SetThreadExecutionState(flags)
+
+
+class Tower:
+    def __init__(self, cfg: dict):
+        self.cfg, self.srv = cfg, Server(cfg)
+        self.caps, self.caps_at = {}, 0.0
+        self.stopped = False  # pour les tests
+
+    def refresh_caps(self) -> dict:
+        if time.monotonic() - self.caps_at > 300 or not self.caps:
+            self.caps, self.caps_at = capabilities(self.cfg), time.monotonic()
+        return self.caps
+
+    def poll(self, kinds: list[str] | None = None) -> dict | None:
+        caps = self.refresh_caps()
+        kinds = [k for k in (kinds or ["llm", "transcribe"]) if k in caps]
+        return self.srv.post("/poll", {"caps": caps, "kinds": kinds}).get("job")
+
+    def run(self, job: dict) -> None:
+        jid, kind = job["id"], job["kind"]
+        keep_awake(True)
+        try:
+            if kind == "llm":
+                result = run_llm(self.cfg, job["payload"])
+            elif kind == "transcribe":
+                result = run_transcribe(self.cfg, self.srv, job, self.serve_llm)
+            else:
+                raise RuntimeError(f"calcul inconnu : {kind}")
+            self.srv.post(f"/jobs/{jid}/done", {"result": result})
+            log.info("Calcul %d (%s) terminé", jid, kind)
+        except Cancelled:
+            log.info("Calcul %d (%s) repris par le serveur", jid, kind)
+        except Exception as e:
+            self._fail(jid, kind, e)
+        finally:
+            keep_awake(False)
+
+    def _fail(self, jid: int, kind: str, e: Exception) -> None:
+        log.exception("Calcul %d (%s) échoué", jid, kind)
+        self.caps_at = 0.0  # revérifie ce qui marche encore (Ollama arrêté…)
+        try:
+            self.srv.post(f"/jobs/{jid}/done", {"error": f"{type(e).__name__}: {e}"[:900]})
+        except Exception:
+            pass
+
+    def serve_llm(self) -> None:
+        """Entre deux morceaux de transcription : répond aux questions à l'IA en attente (le serveur attend),
+        puis libère la mémoire de la carte graphique pour Whisper."""
+        try:
+            for _ in range(50):
+                job = self.poll(["llm"])
+                if not job:
+                    return
+                self.run(job)
+        finally:
+            unload_llm(self.cfg)
+
+    def loop(self, idle_minutes: float = 0) -> None:
+        last_work, wait = time.monotonic(), float(self.cfg["poll_seconds"])
+        log.info("Tour prête : %s → %s", self.cfg["name"], self.cfg["server"])
+        while not self.stopped:
+            try:
+                job = self.poll()
+                wait = float(self.cfg["poll_seconds"])
+            except Exception as e:
+                log.warning("Serveur injoignable (%s), nouvel essai dans %d s", e, min(60, wait * 2))
+                wait = min(60.0, wait * 2)
+                job = None
+            if job:
+                self.run(job)
+                last_work = time.monotonic()
+                continue
+            if idle_minutes and time.monotonic() - last_work > idle_minutes * 60:
+                log.info("Plus de travail depuis %d min : arrêt", idle_minutes)
+                return
+            time.sleep(wait)
+
+
+def single_instance(port: int = 47613):
+    """Un seul exemplaire à la fois (tâche du matin + tâche d'ouverture de session) : un port local sert de verrou."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", port))
+    except OSError:
+        sock.close()
+        return None
+    return sock
+
+
+def check(cfg: dict) -> int:
+    ok = True
+    print(f"Serveur : {cfg['server'] or '(vide)'}")
+    caps = capabilities(cfg)
+    print(f"Whisper : {caps.get('transcribe') or 'NON (whisper-cli, modèle ou ffmpeg introuvable)'}")
+    print(f"IA      : {caps.get('llm') or 'NON (Ollama arrêté ou modèle ' + cfg['llm_model'] + ' absent)'}")
+    if caps.get("transcribe"):
+        flags = whisper_flags(cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "test.wav"
+            with wave.open(str(wav), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000), w.writeframes(b"\0\0" * 32000)
+            t0 = time.monotonic()
+            r = subprocess.run(whisper_cmd(cfg, wav, Path(tmp) / "out", {"language": "fr"}, flags),
+                               capture_output=True, text=True, errors="replace")
+            log_txt = (r.stderr or "") + (r.stdout or "")
+            gpu = next((ln.strip() for ln in log_txt.splitlines() if "vulkan" in ln.lower() and "device" in ln.lower()), "")
+            print(f"Test Whisper : {'ok' if r.returncode == 0 else 'ÉCHEC'} en {time.monotonic() - t0:.1f} s"
+                  f" — carte graphique : {gpu or 'non détectée (calcul sur le processeur)'}")
+            ok &= r.returncode == 0
+    try:
+        Tower(cfg).srv.post("/poll", {"caps": caps, "kinds": []})
+        print("Connexion au serveur : ok")
+    except urllib.error.HTTPError as e:
+        print(f"Connexion au serveur : ÉCHEC ({e.code} — jeton GPU_TOKEN faux ou absent du .env du serveur ?)")
+        ok = False
+    except Exception as e:
+        print(f"Connexion au serveur : ÉCHEC ({e})")
+        ok = False
+    return 0 if ok and caps else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="vérifie la configuration puis s'arrête")
+    ap.add_argument("--idle", type=float, default=0, help="s'arrête après N minutes sans travail")
+    ap.add_argument("--config", default=str(CONFIG))
+    args = ap.parse_args()
+    cfg = load_config(Path(args.config))
+    handlers = [logging.handlers.RotatingFileHandler(HOME / "clip_tower.log", maxBytes=2_000_000, backupCount=2,
+                                                     encoding="utf-8")]
+    if sys.stdout:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
+    if not cfg["server"] or not cfg["token"]:
+        print(f"Configuration incomplète : renseigne server et token dans {args.config}")
+        return 2
+    if args.check:
+        return check(cfg)
+    lock = single_instance()
+    if lock is None:
+        log.info("La tour tourne déjà (autre fenêtre ou tâche) : rien à faire")
+        return 0
+    Tower(cfg).loop(args.idle)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

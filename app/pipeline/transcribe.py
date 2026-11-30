@@ -1,4 +1,5 @@
-"""Transcription locale avec faster-whisper (CPU, int8), horodatage mot à mot.
+"""Transcription locale avec faster-whisper (CPU, int8), horodatage mot à mot. Si la tour gaming est allumée
+(voir app/gpu.py), c'est elle qui transcrit, avec un modèle plus gros sur sa carte graphique.
 
 L'audio est transcrit par morceaux et chaque phrase est sauvegardée au fur et à mesure dans
 `transcript.partial.jsonl` : après un redémarrage (mise à jour du serveur…), la transcription
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import gpu
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -107,6 +109,12 @@ def transcribe(wav: Path, out_json: Path, total: float | None = None, on_progres
     total = total or length
     if pos > 0:
         log.info("Reprise de la transcription à %s / %s", _hms(pos), _hms(total))
+    if pos < length - 0.5 and gpu.can("transcribe"):
+        # tour gaming allumée : Whisper large-v3 sur sa carte graphique ; si elle lâche, on continue ici
+        outcome = gpu.transcribe(wav, part, pos, length, total, on_progress, should_stop)
+        if outcome == "stopped":
+            raise Interrupted()
+        result, pos = load_partial(part)
     t0 = last = time.monotonic()
     with open(part, "a") as f:
         def save(item: dict) -> None:

@@ -10,6 +10,7 @@ import re
 
 import httpx
 
+from .. import gpu
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -59,7 +60,9 @@ def _ollama_ok() -> bool:
 
 
 def provider() -> str:
-    """Fournisseur actif : ollama ou none."""
+    """Fournisseur actif : ollama ou none (la tour gaming allumée compte comme une IA disponible)."""
+    if get_settings().gpu_llm and gpu.can("llm"):
+        return "ollama"
     return "ollama" if _ollama_ok() else "none"
 
 
@@ -108,6 +111,13 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
     options = {"temperature": temperature, "num_ctx": num_ctx}
     if max_tokens:
         options["num_predict"] = max_tokens
+    if s.gpu_llm and gpu.can("llm"):
+        # tour gaming allumée : son modèle plus gros répond ; sinon (ou si elle lâche) l'IA du serveur
+        out = gpu.ask(prompt, options, json_mode, timeout)
+        if out is not None:
+            return out
+    if not s.ollama_url:
+        raise RuntimeError("IA indisponible (tour gaming éteinte, pas d'Ollama sur le serveur)")
     body = {"model": model or s.ollama_model, "stream": False, "prompt": prompt, "options": options}
     if json_mode:
         body["format"] = "json"

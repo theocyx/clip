@@ -129,3 +129,22 @@ class Setting(SQLModel, table=True):
     key: str = Field(primary_key=True)
     value: str = ""
     updated_at: datetime = Field(default_factory=now)
+
+
+class GpuJob(SQLModel, table=True):
+    """Calcul lourd confié à la tour gaming (transcription, question à l'IA)."""
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    kind: str = Field(index=True)  # transcribe / llm
+    status: str = Field(default="queued", index=True)  # queued, running, done, failed, lost
+    payload: str = "{}"  # JSON : réglages du calcul
+    result: str = ""  # JSON : réponse de la tour
+    input: str = ""  # fichier à télécharger par la tour (chemin sur le serveur)
+    partial: str = ""  # fichier où le serveur range les résultats partiels (transcription)
+    worker: str = ""
+    progress: float = 0.0
+    error: str = ""
+    created_at: datetime = Field(default_factory=now)
+    claimed_at: Optional[datetime] = None
+    heartbeat_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None

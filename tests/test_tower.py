@@ -1,0 +1,301 @@
+"""Tour gaming : le serveur confie transcription et IA à la tour (tower/clip_tower.py), et reprend la main
+si elle se tait. Test de bout en bout avec un vrai serveur HTTP, une fausse whisper-cli et un faux Ollama."""
+import importlib.util
+import json
+import socket
+import sys
+import threading
+import time
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+from app import gpu
+from app.config import get_settings
+from app.models import GpuJob, Video, now
+from app.pipeline import llm, transcribe
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("clip_tower", ROOT / "tower" / "clip_tower.py")
+tower = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tower)
+
+FAKE_WHISPER = r'''#!/usr/bin/env python3
+import json, sys, wave
+args = sys.argv[1:]
+if "--help" in args:
+    print("  -np, --no-prints\n  --prompt PROMPT\n  -sns, --suppress-nst\n  --vad")
+    sys.exit(0)
+wav, out = args[args.index("-f") + 1], args[args.index("-of") + 1]
+with wave.open(wav) as w:
+    dur = w.getnframes() / w.getframerate()
+segs = []
+for i in range(int(dur // 10)):
+    a = i * 10000
+    # « été » coupé au milieu du « é » entre deux jetons, comme whisper.cpp le fait parfois
+    toks = [{"text": "[_BEG_]", "offsets": {"from": a, "to": a}},
+            {"text": " Salut", "offsets": {"from": a, "to": a + 500}},
+            {"text": ",", "offsets": {"from": a + 500, "to": a + 600}},
+            {"text": " \udcc3", "offsets": {"from": a + 1000, "to": a + 1200}},
+            {"text": "\udca9té", "offsets": {"from": a + 1200, "to": a + 1800}},
+            {"text": "[_TT_90]", "offsets": {"from": a + 1800, "to": a + 1800}}]
+    segs.append({"offsets": {"from": a, "to": a + 1800}, "text": " Salut, \udcc3\udca9té", "tokens": toks})
+raw = json.dumps({"transcription": segs}, ensure_ascii=False).encode("utf-8", "surrogateescape")
+open(out + ".json", "wb").write(raw)
+'''
+
+
+class FakeOllama(BaseHTTPRequestHandler):
+    asked = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._send({"models": [{"name": "qwen2.5:14b"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "prompt" in body:
+            FakeOllama.asked.append(body)
+        self._send({"response": '{"score": 8.1, "title": "grosse IA"}'})
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def make_wav(path, seconds):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\0\0" * int(seconds * 16000))
+    return path
+
+
+@pytest.fixture
+def setup(monkeypatch, tmp_path):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "gpu_token", "secret-test")
+    monkeypatch.setattr(cfg, "gpu_offline_after", 5)
+    monkeypatch.setattr(cfg, "ollama_url", "")
+    gpu._presence_file().unlink(missing_ok=True)
+    from app.web.main import app
+    port = free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.05)
+    oport = free_port()
+    ollama = ThreadingHTTPServer(("127.0.0.1", oport), FakeOllama)
+    threading.Thread(target=ollama.serve_forever, daemon=True).start()
+    cli = tmp_path / "whisper-cli"
+    cli.write_text(FAKE_WHISPER.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
+    cli.chmod(0o755)
+    model = tmp_path / "ggml-large-v3-q5_0.bin"
+    model.write_bytes(b"x")
+    tcfg = dict(tower.DEFAULTS, server=f"http://127.0.0.1:{port}", token="secret-test", name="TOUR-TEST",
+                whisper_cli=str(cli), whisper_model=str(model), ollama_url=f"http://127.0.0.1:{oport}",
+                poll_seconds=0.2, chunk_seconds=60)
+    yield tcfg
+    server.should_exit = True
+    ollama.shutdown()
+    gpu._presence_file().unlink(missing_ok=True)
+
+
+def start_tower(tcfg):
+    t = tower.Tower(tcfg)
+    threading.Thread(target=t.loop, daemon=True).start()
+    for _ in range(100):
+        if gpu.can("transcribe") and gpu.can("llm"):
+            return t
+        time.sleep(0.1)
+    raise AssertionError("la tour ne s'est pas annoncée")
+
+
+def test_tower_transcribes_and_answers_ai(setup, tmp_path):
+    t = start_tower(setup)
+    try:
+        st = gpu.status()
+        assert st["name"] == "TOUR-TEST" and st["caps"] == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b"}
+        wav = make_wav(tmp_path / "audio.wav", 150)
+        seen = []
+        segs = transcribe.transcribe(wav, tmp_path / "transcript.json", 150, seen.append)
+        # 150 s en morceaux d'environ 60 s : une phrase toutes les 10 s de chaque morceau, en temps absolu
+        assert len(segs) >= 12 and segs[0]["text"] == "Salut, été"
+        assert [w["word"] for w in segs[0]["words"]] == ["Salut,", "été"]
+        assert segs[0]["words"][1]["start"] == 1.0 and segs[0]["words"][1]["end"] == 1.8
+        assert segs[-1]["start"] > 100 and all(b["start"] >= a["start"] for a, b in zip(segs, segs[1:]))
+        assert json.loads((tmp_path / "transcript.json").read_text()) == segs
+        assert not transcribe.partial_path(tmp_path / "transcript.json").exists()
+        assert not (tmp_path / "gpu_audio.ogg").exists()  # audio envoyé effacé
+        assert seen and max(seen) == 100
+        # questions à l'IA : c'est le gros modèle de la tour qui répond (le serveur n'a pas d'Ollama ici)
+        assert llm.provider() == "ollama"
+        out = llm.rate("il saute du pont en voiture", "GTA 6 RP")
+        assert out and out[0] == 8.1 and out[1] == "grosse IA"
+        assert FakeOllama.asked[-1]["model"] == "qwen2.5:14b" and FakeOllama.asked[-1]["format"] == "json"
+        summary = gpu.summary()
+        assert summary["online"] and summary["transcribed_24h"] >= 1 and summary["done_24h"] >= 2
+    finally:
+        t.stopped = True
+
+
+def test_api_requires_token(setup):
+    from app.web.main import app
+    c = TestClient(app)
+    assert c.post("/api/gpu/poll", json={}).status_code == 401
+    assert c.post("/api/gpu/poll", json={}, headers={"Authorization": "Bearer faux"}).status_code == 401
+    r = c.post("/api/gpu/poll", json={"name": "x", "caps": {}}, headers={"Authorization": "Bearer secret-test"})
+    assert r.status_code == 200 and r.json() == {"job": None}
+
+
+def test_api_off_without_token(monkeypatch):
+    monkeypatch.setattr(get_settings(), "gpu_token", "")
+    from app.web.main import app
+    r = TestClient(app).post("/api/gpu/poll", json={}, headers={"Authorization": "Bearer "})
+    assert r.status_code == 404
+    assert not gpu.online() and not gpu.can("llm")
+
+
+def test_install_files_are_public_with_server_address():
+    from app.web.main import app
+    c = TestClient(app)
+    r = c.get("/tower/install.ps1", headers={"x-forwarded-proto": "https", "host": "debian13.example.ts.net"},
+              follow_redirects=False)
+    assert r.status_code == 200 and '[string]$Server = "https://debian13.example.ts.net"' in r.text
+    assert "__CLIP_SERVER__" not in r.text and "GGML_VULKAN=ON" in r.text
+    r = c.get("/tower/clip_tower.py", follow_redirects=False)
+    assert r.status_code == 200 and "def run_transcribe" in r.text
+
+
+def _fake_presence(caps, age=0.0):
+    gpu._presence_file().write_text(json.dumps({"name": "T", "seen": time.time() - age, "caps": caps}))
+
+
+def test_server_takes_over_when_tower_goes_silent(monkeypatch, tmp_path):
+    """La tour prend la transcription, envoie un morceau puis se tait : le serveur reprend là où elle en était."""
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "gpu_token", "t")
+    monkeypatch.setattr(cfg, "gpu_offline_after", 10)
+    monkeypatch.setattr(gpu.time, "sleep", lambda s: None)
+    _fake_presence({"transcribe": "large-v3"})
+    wav = make_wav(tmp_path / "audio.wav", 40)
+    out = tmp_path / "transcript.json"
+    real_get = gpu.get
+
+    def tower_side(job_id):
+        job = real_get(job_id)
+        if job.status == "queued":  # la tour prend le calcul et transcrit les 20 premières secondes
+            assert gpu.claim("T", ["transcribe"]).id == job_id
+            assert gpu.report(job_id, "T", 50, [{"start": 1, "end": 2, "text": "début tour", "words": []}], 20.0)
+            from sqlmodel import update
+            from app import db
+            with db.session() as s:  # … puis plus aucune nouvelle
+                s.exec(update(GpuJob).where(GpuJob.id == job_id).values(heartbeat_at=now().replace(year=2020)))
+                s.commit()
+        return real_get(job_id)
+
+    monkeypatch.setattr(gpu, "get", tower_side)
+    starts = []
+
+    class Local:
+        def transcribe(self, audio, **k):
+            starts.append(len(audio) / 16000)
+            from types import SimpleNamespace
+            return iter([SimpleNamespace(start=0, end=5, text="suite serveur", words=[])]), None
+
+    monkeypatch.setattr(transcribe, "_get_model", lambda: Local())
+    segs = transcribe.transcribe(wav, out, 40)
+    assert [s["text"] for s in segs] == ["début tour", "suite serveur"]
+    assert segs[1]["start"] == 20.0  # reprise à la position laissée par la tour
+    assert starts == [20.0]  # le serveur n'a transcrit que les 20 dernières secondes
+    with __import__("app.db", fromlist=["session"]).session() as s:
+        job = s.get(GpuJob, max(j.id for j in s.exec(__import__("sqlmodel").select(GpuJob)).all()))
+    assert job.status == "lost"
+    assert not gpu.report(job.id, "T", 90, [{"start": 30, "end": 31, "text": "trop tard", "words": []}], 40)
+    assert "trop tard" not in out.read_text()
+
+
+def test_tower_off_means_server_does_everything(monkeypatch, tmp_path):
+    monkeypatch.setattr(get_settings(), "gpu_token", "t")
+    _fake_presence({"transcribe": "large-v3", "llm": "qwen2.5:14b"}, age=3600)
+    assert not gpu.online() and not gpu.can("transcribe")
+    called = []
+    monkeypatch.setattr(gpu, "transcribe", lambda *a, **k: called.append(1))
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(transcribe, "_get_model", lambda: SimpleNamespace(
+        transcribe=lambda audio, **k: (iter([SimpleNamespace(start=0, end=1, text="local", words=[])]), None)))
+    segs = transcribe.transcribe(make_wav(tmp_path / "a.wav", 5), tmp_path / "t.json", 5)
+    assert segs[0]["text"] == "local" and not called
+
+
+def test_ai_question_not_picked_up_falls_back(monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "gpu_token", "t")
+    monkeypatch.setattr(cfg, "gpu_llm_pickup", 0)
+    monkeypatch.setattr(gpu.time, "sleep", lambda s: None)
+    _fake_presence({"llm": "qwen2.5:14b"})
+    assert gpu.ask("question", {}, True, 60) is None
+    with __import__("app.db", fromlist=["session"]).session() as s:
+        jobs = s.exec(__import__("sqlmodel").select(GpuJob).where(GpuJob.kind == "llm")).all()
+    assert jobs[-1].status == "lost" and gpu.claim("T", ["llm"]) is None  # la tour ne la prendra plus
+
+
+def test_vods_wait_for_tower_but_lives_never(monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "gpu_token", "t")
+    monkeypatch.setattr(cfg, "gpu_wait_hours", 24)
+    _fake_presence({}, age=3600)
+    vod = Video(id=99001, key="yt:x", url="u", is_live=False, created_at=now())
+    live = Video(id=99002, key="tw:y", url="u", is_live=True, created_at=now())
+    old = Video(id=99003, key="yt:z", url="u", is_live=False, created_at=now().replace(year=2020))
+    assert gpu.hold(vod) and not gpu.hold(live) and not gpu.hold(old)
+    _fake_presence({"transcribe": "large-v3"})
+    assert not gpu.hold(vod)  # tour allumée : on traite
+    monkeypatch.setattr(cfg, "gpu_wait_hours", 0)
+    _fake_presence({}, age=3600)
+    assert not gpu.hold(vod)  # réglage par défaut : jamais d'attente
+
+
+def test_parse_whisper_json_offsets_and_special_tokens():
+    raw = json.dumps({"transcription": [
+        {"offsets": {"from": 0, "to": 2000}, "text": " Il part.", "tokens": [
+            {"text": "[_BEG_]", "offsets": {"from": 0, "to": 0}},
+            {"text": " Il", "offsets": {"from": 100, "to": 300}},
+            {"text": " par", "offsets": {"from": 400, "to": 700}},
+            {"text": "t.", "offsets": {"from": 700, "to": 900}}]},
+        {"offsets": {"from": 2000, "to": 2500}, "text": " ", "tokens": []}]}).encode()
+    segs = tower.parse_whisper_json(raw, 600)
+    assert segs == [{"start": 600.0, "end": 602.0, "text": "Il part.", "words": [
+        {"start": 600.1, "end": 600.3, "word": "Il"}, {"start": 600.4, "end": 600.9, "word": "part."}]}]
+
+
+def test_whisper_command_uses_only_known_options():
+    cfg = dict(tower.DEFAULTS, whisper_cli="w", whisper_model="m", vad_model="/nexiste/pas")
+    cmd = tower.whisper_cmd(cfg, Path("a.wav"), Path("o"), {"language": "fr", "prompt": "GTA 6"}, "--prompt")
+    assert cmd[:2] == ["w", "-m"] and "-ojf" in cmd and cmd[cmd.index("-l") + 1] == "fr"
+    assert cmd[cmd.index("--prompt") + 1] == "GTA 6" and "-sns" not in cmd and "--vad" not in cmd
+    cmd = tower.whisper_cmd(cfg, Path("a.wav"), Path("o"), {}, "--suppress-nst --no-prints")
+    assert "-sns" in cmd and "-np" in cmd and "--prompt" not in cmd
+
+
+def test_single_instance_lock():
+    port = free_port()
+    a = tower.single_instance(port)
+    assert a is not None and tower.single_instance(port) is None
+    a.close()

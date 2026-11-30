@@ -38,6 +38,16 @@ class Settings(BaseSettings):
     ollama_url: str = "http://ollama:11434"
     ollama_model: str = "qwen2.5:3b"
 
+    # Tour gaming (worker GPU sous Windows, dossier tower/) : elle prend la transcription (Whisper large-v3) et
+    # les questions à l'IA (modèle 14B) quand elle est allumée ; éteinte, le serveur fait tout lui-même.
+    gpu_token: str = ""  # jeton partagé avec la tour (vide = fonction coupée)
+    gpu_offline_after: int = 60  # secondes sans nouvelles de la tour avant de la considérer éteinte
+    gpu_llm: bool = True  # questions à l'IA envoyées à la tour quand elle est là
+    gpu_llm_pickup: int = 90  # secondes max avant que la tour prenne une question (sinon IA du serveur)
+    # VOD (pas les lives) gardées pour la tour jusqu'à N heures quand elle est éteinte (« gros calculs une fois
+    # par jour »). 0 = jamais d'attente : le serveur traite tout de suite.
+    gpu_wait_hours: float = 0
+
     # Clips
     clips_per_video: int = 3  # nombre max de clips par vidéo d'une heure (proportionnel à la durée)
     clips_max_per_video: int = 10

@@ -16,14 +16,14 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlmodel import col, func, select
 
-from .. import compile as compil, curate, db, discovery, experiments, growth, gta6, health, interact, learning, \
+from .. import compile as compil, curate, db, discovery, experiments, gpu, growth, gta6, health, interact, learning, \
     notify, pace, platforms, worker
 from ..config import get_settings
 from ..models import Clip, DiscoverIgnore, Post, Source, Video, now
 from ..news import generate as news
 from ..pipeline import process, sources
 from ..publish import creds, tiktok, youtube
-from . import mfa
+from . import gpu_api, mfa
 
 # Pages accessibles sans connexion (exigées par TikTok / Google, et la connexion elle-même).
 PUBLIC_PATHS = {"/conditions", "/confidentialite", "/privacy", "/terms", "/login", "/mfa/setup", "/healthz",
@@ -40,8 +40,8 @@ class LoginRequired(Exception):
 
 def auth(request: Request):
     path = request.url.path
-    if path in PUBLIC_PATHS or VERIFY_FILE.match(path):
-        return
+    if path in PUBLIC_PATHS or VERIFY_FILE.match(path) or path.startswith(("/api/gpu/", "/tower/")):
+        return  # tour gaming : /api/gpu protégée par son jeton, /tower = fichiers d'installation
     if not mfa.valid_token("session", request.cookies.get(mfa.SESSION_COOKIE)):
         if request.method == "GET":
             raise LoginRequired()
@@ -52,6 +52,8 @@ app = FastAPI(title="Clip", dependencies=[Depends(auth)])
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 STATIC_DIR = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")  # icônes (publiques)
+app.include_router(gpu_api.router)
+app.include_router(gpu_api.files)
 
 
 def _local_time(dt, fmt: str = "%d/%m %H:%M") -> str:
@@ -290,7 +292,7 @@ def dashboard(request: Request):
     return templates.TemplateResponse(request, "dashboard.html", {
         "counts": counts, "posts": posts, "videos": videos, "n_sources": n_sources, "accounts": accounts_status(),
         "gta6": day_one, "health": health.snapshot(), "platforms": platforms.status(), "plan": plan,
-        "news": news.status(), **ctx})
+        "news": news.status(), "tower": gpu.summary(), **ctx})
 
 
 @app.post("/platforms/{platform}")

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from sqlmodel import col, select
 
-from . import compile as compil, curate, db, discovery, growth, gta6, health, interact, learning, maintenance, notify, \
+from . import compile as compil, curate, db, discovery, gpu, growth, gta6, health, interact, learning, maintenance, notify, \
     pace, platforms
 from .config import get_settings
 from .models import Clip, ClipInfo, Post, Source, Video, now
@@ -320,15 +320,15 @@ def next_video() -> Video | None:
     drop_stale()
     with db.session() as s:
         q = select(Video).where(Video.status == "downloaded").order_by(col(Video.created_at).desc())
+        # VOD gardées pour la tour gaming quand elle est éteinte (GPU_WAIT_HOURS), jamais les lives
+        todo = [v for v in s.exec(q).all() if not gpu.hold(v)]
         if not gta6.active():
             if not get_settings().source_priority:
-                return s.exec(q).first()
+                return todo[0] if todo else None
             # les streamers dont les clips marchent le mieux d'abord, puis le plus récent
-            todo = s.exec(q).all()
             return min(todo, key=lambda v: (-growth.source_tier(v.source_id), -v.created_at.timestamp()),
                        default=None)
         # mode GTA 6 : les lives GTA 6 des plus gros streamers passent devant
-        todo = s.exec(q).all()
         srcs = {x.id: x for x in s.exec(select(Source)).all()}
         return min(todo, key=lambda v: gta6.process_priority(v, srcs.get(v.source_id)), default=None)
 
@@ -949,6 +949,10 @@ def maintenance_loop():
     stop.wait(120)
     while not stop.is_set():
         maintenance.run()
+        try:
+            gpu.cleanup()
+        except Exception:
+            log.exception("Nettoyage des calculs de la tour échoué")
         stop.wait(6 * 3600)  # la sauvegarde n'est faite qu'une fois par jour
 
 
@@ -1042,6 +1046,7 @@ def main():
     logs.setup("worker")
     db.get_engine()
     reset_interrupted()
+    gpu.drop_orphans()
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     crashed = health.started("worker")
