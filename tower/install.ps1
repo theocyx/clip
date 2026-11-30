@@ -207,7 +207,7 @@ Start-Sleep 2
 $app = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama app.exe"
 if (Test-Path $app) { Start-Process $app } else { Start-Process $ollamaExe -ArgumentList "serve" -WindowStyle Hidden }
 for ($i = 0; $i -lt 30; $i++) {
-    try { Invoke-RestMethod "http://127.0.0.1:11434/api/version" | Out-Null; break } catch { Start-Sleep 2 }
+    try { Invoke-RestMethod "http://localhost:11434/api/version" | Out-Null; break } catch { Start-Sleep 2 }
 }
 & $ollamaExe pull $LlmModel
 if ($LASTEXITCODE -ne 0) { Warn "Modèle $LlmModel non téléchargé : relance « ollama pull $LlmModel » plus tard." }
@@ -226,7 +226,7 @@ $config = [ordered]@{
     server = $Server; token = $Token; name = $env:COMPUTERNAME
     whisper_cli = $cli; whisper_model = (Join-Path $Models $WhisperModel)
     vad_model = (Join-Path $Models "ggml-silero-v5.1.2.bin"); ffmpeg = $ffmpeg; threads = $threads
-    ollama_url = "http://127.0.0.1:11434"; llm_model = $LlmModel
+    ollama_url = "http://localhost:11434"; llm_model = $LlmModel
 }
 [IO.File]::WriteAllText((Join-Path $Dir "config.json"), ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 Ok "Configuration : $Dir\config.json"

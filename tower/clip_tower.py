@@ -44,7 +44,7 @@ DEFAULTS = {
     "vad_model": str(HOME / "models" / "ggml-silero-v5.1.2.bin"),
     "ffmpeg": "ffmpeg",
     "threads": 4,
-    "ollama_url": "http://127.0.0.1:11434",
+    "ollama_url": "http://localhost:11434",
     "llm_model": "qwen2.5:14b",
     "poll_seconds": 3,
     "chunk_seconds": 600,
