@@ -249,9 +249,9 @@ def ask(prompt: str, options: dict, json_mode: bool, timeout: float) -> str | No
         why = ""
         if job.status == "queued" and (waited > s.gpu_llm_pickup or not online()):
             why = "pas prise à temps par la tour"
-        elif job.status == "running" and not online():
-            # pas de signe de vie pendant un appel à Ollama (le 1er chargement du 14B peut durer) : on ne lâche
-            # que si la tour elle-même a disparu
+        elif job.status == "running" and status().get("caps", {}).get("beat") and _silent(job):
+            # seule une tour qui envoie des signes de vie pendant le calcul (caps « beat ») peut être jugée muette ;
+            # les anciennes restent bloquées pendant l'appel à Ollama : pour elles, seul le délai global compte
             why = "la tour ne répond plus"
         elif waited > timeout + 30:
             why = "trop longue"

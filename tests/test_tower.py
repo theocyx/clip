@@ -130,7 +130,7 @@ def test_tower_transcribes_and_answers_ai(setup, tmp_path):
     t = start_tower(setup)
     try:
         st = gpu.status()
-        assert st["name"] == "TOUR-TEST" and st["caps"] == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b"}
+        assert st["name"] == "TOUR-TEST" and st["caps"] == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b", "beat": 1}
         wav = make_wav(tmp_path / "audio.wav", 150)
         seen = []
         segs = transcribe.transcribe(wav, tmp_path / "transcript.json", 150, seen.append)
