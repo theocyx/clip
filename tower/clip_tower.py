@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -113,6 +114,7 @@ def capabilities(cfg: dict) -> dict:
     caps = {}
     if Path(cfg["whisper_cli"]).exists() and Path(cfg["whisper_model"]).exists() and shutil.which(cfg["ffmpeg"]):
         caps["transcribe"] = Path(cfg["whisper_model"]).stem.removeprefix("ggml-")
+    caps["beat"] = 1  # signes de vie pendant les calculs
     want = cfg.get("llm_model") or ""
     if want and any(m in (want, want + ":latest") for m in ollama_models(cfg)):
         caps["llm"] = want
@@ -314,9 +316,20 @@ class Tower:
         kinds = [k for k in (kinds or ["llm", "transcribe"]) if k in caps]
         return self.srv.post("/poll", {"caps": caps, "kinds": kinds}).get("job")
 
+    def heartbeat(self, jid: int, done: "threading.Event") -> None:
+        """Signe de vie toutes les 15 s pendant un calcul (sinon le serveur croit la tour partie)."""
+        while not done.wait(15):
+            try:
+                if self.srv.post(f"/jobs/{jid}/progress", {}).get("cancel"):
+                    return
+            except Exception:
+                pass
+
     def run(self, job: dict) -> None:
         jid, kind = job["id"], job["kind"]
         keep_awake(True)
+        done = threading.Event()
+        threading.Thread(target=self.heartbeat, args=(jid, done), daemon=True).start()
         try:
             if kind == "llm":
                 result = run_llm(self.cfg, job["payload"])
@@ -331,6 +344,7 @@ class Tower:
         except Exception as e:
             self._fail(jid, kind, e)
         finally:
+            done.set()
             keep_awake(False)
 
     def _fail(self, jid: int, kind: str, e: Exception) -> None:
