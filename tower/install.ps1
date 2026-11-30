@@ -166,7 +166,11 @@ if (-not $ready -and -not $CpuWhisper) {
         }
         if (-not $cmake) { throw "CMake introuvable" }
         # via cmd : PowerShell 5 prend les simples avertissements de CMake (écrits sur stderr) pour des erreurs
-        cmd /c "`"$cmake`" -S `"$root`" -B `"$root\build`" -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release 2>&1"
+        # générateur Visual Studio explicite : sinon CMake se rabat parfois sur NMake, absent
+        $vsPath = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+        $gen = if ($vsPath -match "\\18\\") { "-G `"Visual Studio 18 2026`" -A x64" } elseif ($vsPath -match "\\2022\\") { "-G `"Visual Studio 17 2022`" -A x64" } else { "" }
+        Remove-Item -Recurse -Force "$root\build" -ErrorAction SilentlyContinue
+        cmd /c "`"$cmake`" $gen -S `"$root`" -B `"$root\build`" -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release 2>&1"
         if ($LASTEXITCODE -ne 0) { throw "configuration cmake échouée" }
         cmd /c "`"$cmake`" --build `"$root\build`" --config Release -j 2>&1"
         if ($LASTEXITCODE -ne 0) { throw "compilation échouée" }
