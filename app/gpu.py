@@ -159,9 +159,31 @@ def _clean_segment(seg) -> dict | None:
         text = str(seg.get("text", "")).strip()
         if not text:
             return None
-        return {"start": float(seg["start"]), "end": float(seg["end"]), "text": text, "words": words}
+        start, end = float(seg["start"]), float(seg["end"])
+        return {"start": start, "end": end, "text": text, "words": fit_words(words, start, end)}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
+
+
+def fit_words(words: list[dict], start: float, end: float) -> list[dict]:
+    """Recale les mots dans leur phrase. Avec le filtre anti-silence (VAD) de whisper.cpp, les phrases sont à la bonne
+    heure mais les mots gardent l'horloge sans les silences : ils prennent du retard (2 min au bout de 20 min vu le
+    30/11), d'où sous-titres et coupes faux. Les mots qui débordent de leur phrase y sont ramenés en gardant leur
+    rythme."""
+    if not words or end <= start:
+        return words
+    w0, w1 = min(w["start"] for w in words), max(w["end"] for w in words)
+    if w0 >= start - 0.3 and w1 <= end + 0.3:
+        return words
+    k = (end - start) / (w1 - w0) if w1 - w0 > 0.05 else 0.0
+    if k > 1.0 or not k:
+        k = min(1.0, k) if k else 0.0
+    out = []
+    for w in words:
+        a = start + (w["start"] - w0) * k
+        b = start + (w["end"] - w0) * k
+        out.append({"start": round(min(a, end), 3), "end": round(min(max(b, a), end), 3), "word": w["word"]})
+    return out
 
 
 def finish(job_id: int, name: str, result: dict | None = None, error: str = "") -> bool:
@@ -227,7 +249,9 @@ def ask(prompt: str, options: dict, json_mode: bool, timeout: float) -> str | No
         why = ""
         if job.status == "queued" and (waited > s.gpu_llm_pickup or not online()):
             why = "pas prise à temps par la tour"
-        elif job.status == "running" and _silent(job):
+        elif job.status == "running" and not online():
+            # pas de signe de vie pendant un appel à Ollama (le 1er chargement du 14B peut durer) : on ne lâche
+            # que si la tour elle-même a disparu
             why = "la tour ne répond plus"
         elif waited > timeout + 30:
             why = "trop longue"
