@@ -299,3 +299,10 @@ def test_single_instance_lock():
     a = tower.single_instance(port)
     assert a is not None and tower.single_instance(port) is None
     a.close()
+
+
+def test_detect_gpu_from_whisper_log():
+    log = ("ggml_vulkan: Found 1 Vulkan devices:\nggml_vulkan: 0 = AMD Radeon RX 6700 XT (AMD proprietary driver) "
+           "| uma: 0 | fp16: 1 | warp size: 64\nwhisper_init_with_params_no_state: use gpu = 1\n")
+    assert tower.detect_gpu(log) == "AMD Radeon RX 6700 XT (AMD proprietary driver)"
+    assert tower.detect_gpu("whisper_init: use gpu = 0\n") == ""

@@ -139,7 +139,16 @@ if (-not $ready -and -not $CpuWhisper) {
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
         $hasVc = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
         if (-not $hasVc) {
-            Winget-Install "Microsoft.VisualStudio.2022.BuildTools" @("--override", "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended")
+            $vs = if (Test-Path $vswhere) { & $vswhere -products * -property installationPath | Select-Object -First 1 } else { $null }
+            if ($vs) {
+                # Build Tools déjà là (2022, 2026…) mais sans le compilateur C++ : on l'y ajoute
+                Write-Host "    ajout du compilateur C++ à $vs…"
+                Start-Process -Verb RunAs -Wait "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe" -ArgumentList "modify --installPath `"$vs`" --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive --norestart"
+            } else {
+                Winget-Install "Microsoft.VisualStudio.2022.BuildTools" @("--override", "--passive --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended")
+            }
+            $hasVc = (Test-Path $vswhere) -and (& $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+            if (-not $hasVc) { throw "compilateur C++ (Visual Studio Build Tools) absent" }
         }
         if (-not $env:VULKAN_SDK) { throw "Vulkan SDK introuvable (VULKAN_SDK vide) : redémarre la session puis relance." }
         $tag = ($releases | Where-Object { -not $_.prerelease } | Select-Object -First 1).tag_name
@@ -151,10 +160,19 @@ if (-not $ready -and -not $CpuWhisper) {
         Expand-Archive -Force $zip $srcDir
         $root = (Get-ChildItem $srcDir -Directory | Select-Object -First 1).FullName
         $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
-        if (-not $cmake) { $cmake = "$env:ProgramFiles\CMake\bin\cmake.exe" }
-        & $cmake -S $root -B "$root\build" -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release | Out-Host
+        if (-not $cmake -and (Test-Path "$env:ProgramFiles\CMake\bin\cmake.exe")) { $cmake = "$env:ProgramFiles\CMake\bin\cmake.exe" }
+        if (-not $cmake) {  # winget l'installe parfois en version « portable » dans son dossier de paquets
+            $cmake = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter cmake.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+        }
+        if (-not $cmake) { throw "CMake introuvable" }
+        # via cmd : PowerShell 5 prend les simples avertissements de CMake (écrits sur stderr) pour des erreurs
+        # générateur Visual Studio explicite : sinon CMake se rabat parfois sur NMake, absent
+        $vsPath = & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+        $gen = if ($vsPath -match "\\18\\") { "-G `"Visual Studio 18 2026`" -A x64" } elseif ($vsPath -match "\\2022\\") { "-G `"Visual Studio 17 2022`" -A x64" } else { "" }
+        Remove-Item -Recurse -Force "$root\build" -ErrorAction SilentlyContinue
+        cmd /c "`"$cmake`" $gen -S `"$root`" -B `"$root\build`" -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=Release 2>&1"
         if ($LASTEXITCODE -ne 0) { throw "configuration cmake échouée" }
-        & $cmake --build "$root\build" --config Release -j | Out-Host
+        cmd /c "`"$cmake`" --build `"$root\build`" --config Release -j 2>&1"
         if ($LASTEXITCODE -ne 0) { throw "compilation échouée" }
         $found = Get-ChildItem -Recurse -Path "$root\build" -Filter "whisper-cli.exe" | Select-Object -First 1
         if (-not $found) { throw "whisper-cli.exe absent après compilation" }

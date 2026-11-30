@@ -1,0 +1,35 @@
+# Compile whisper.cpp avec Vulkan pour Windows (carte AMD de la tour gaming) : whisper.cpp n'en publie pas.
+name: whisper-vulkan-windows
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/whisper-vulkan.yml"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: latest
+          install_runtime: false
+          cache: true
+          stripdown: true
+      - name: Sources whisper.cpp
+        shell: bash
+        run: git clone --depth 1 --branch v1.8.4 https://github.com/ggml-org/whisper.cpp src
+      - name: Compilation
+        shell: bash
+        run: |
+          cmake -S src -B build -A x64 -DGGML_VULKAN=ON -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j 4
+      - name: Paquet
+        shell: bash
+        run: |
+          mkdir out
+          cp build/bin/Release/*.exe build/bin/Release/*.dll out/ 2>/dev/null || cp $(find build -name '*.exe' -o -name '*.dll' | grep -i release) out/
+          ls out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whisper-vulkan-x64
+          path: out/
