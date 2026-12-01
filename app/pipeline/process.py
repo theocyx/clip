@@ -176,6 +176,30 @@ def check_duplicate(video: Video, m) -> bool:
     return False
 
 
+def audio_of(src: Path, work: Path) -> Path:
+    """Son de la vidéo pour la transcription (extrait une seule fois, même par deux tâches en même temps)."""
+    wav = work / "audio.wav"
+    with transcribe.lock(wav):
+        if not wav.exists():
+            work.mkdir(parents=True, exist_ok=True)
+            tmp = work / "audio.tmp.wav"
+            media.extract_audio(src, tmp)
+            if tmp.exists():
+                tmp.replace(wav)
+    return wav
+
+
+def pretranscribe(video_id: int) -> bool:
+    """Transcription à l'avance par la tour gaming seulement (pretranscribe_loop). Vrai si elle est finie."""
+    with db.session() as ss:
+        video = ss.get(Video, video_id)
+    if video is None or not video.path or not Path(video.path).exists():
+        return False
+    work = video_dir(video_id)
+    wav = audio_of(Path(video.path), work)
+    return transcribe.transcribe(wav, work / "transcript.json", None, None, stopping.is_set, tower_only=True) is not None
+
+
 def process(video_id: int) -> int:
     """Traite une vidéo dont le fichier est présent. Renvoie le nombre de clips créés."""
     s = get_settings()
@@ -186,9 +210,7 @@ def process(video_id: int) -> int:
     dur = media.duration(src)
 
     set_status(video_id, "transcribing", duration=dur)
-    wav = work / "audio.wav"
-    if not wav.exists():
-        media.extract_audio(src, wav)
+    wav = audio_of(src, work)
     segments = transcribe.transcribe(wav, work / "transcript.json", dur, Progress(video_id), stopping.is_set)
 
     stop_if_skipped(video_id)

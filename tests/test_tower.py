@@ -130,7 +130,8 @@ def test_tower_transcribes_and_answers_ai(setup, tmp_path):
     t = start_tower(setup)
     try:
         st = gpu.status()
-        assert st["name"] == "TOUR-TEST" and st["caps"] == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b", "beat": 1}
+        caps = {k: v for k, v in st["caps"].items() if k != "render"}
+        assert st["name"] == "TOUR-TEST" and caps == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b", "beat": 1}
         wav = make_wav(tmp_path / "audio.wav", 150)
         seen = []
         segs = transcribe.transcribe(wav, tmp_path / "transcript.json", 150, seen.append)
@@ -341,3 +342,95 @@ def test_ai_question_running_long_is_kept_while_tower_online(monkeypatch):
     monkeypatch.setattr(gpu, "get", tower)
     monkeypatch.setattr(gpu.time, "sleep", lambda s: None)
     assert gpu.ask("q", {}, True, 600) == "ok"
+
+
+# ---------- Montage sur la tour ----------
+
+def _probe(path, entries):
+    import subprocess
+    return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", entries,
+                           "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout.strip()
+
+
+def test_tower_renders_short_in_max_quality(setup, tmp_path, monkeypatch):
+    import subprocess
+    from app.pipeline import render, subtitles
+    from app.pipeline.facecam import Box
+    monkeypatch.setattr(tower, "HOME", tmp_path / "tour")
+    (tmp_path / "tour").mkdir()
+    setup["render_preset"] = "ultrafast"  # test rapide ; « slow » en vrai
+    t = start_tower(setup)
+    try:
+        assert gpu.can("render")
+        src = tmp_path / "s.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=60:duration=8",
+                        "-f", "lavfi", "-i", "sine=duration=8", "-pix_fmt", "yuv420p", "-shortest", str(src)],
+                       check=True)
+        png = tmp_path / "hook.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=1080x200", "-frames:v", "1",
+                        str(png)], check=True)
+        ass = subtitles.build_ass([], 0, 7, "DejaVu Sans", "", "Test", top=render.split_top(640),
+                                  pieces=[(0, 2), (4, 7)])
+        for k in range(2):  # 2e Short de la même vidéo : source déjà en cache sur la tour
+            out = tmp_path / "o" / f"c{k}.mp4"
+            render.render(src, 0, 7, ass, out, overlay=str(png), overlay_seconds=2,
+                          cam=Box(0.7, 0.05, 0.25, 0.3), cuts=[(0, 2), (4, 7)], punch=[(1.0, 1.5)], bar=True)
+            assert _probe(out, "stream=width,height,r_frame_rate") == "1080,1920,60/1"
+        with gpu.db.session() as s:
+            jobs = s.exec(gpu.select(GpuJob).where(GpuJob.kind == "render")).all()
+        assert [j.status for j in jobs] == ["done", "done"]
+        assert json.loads(jobs[0].result)["encoder"] == "libx264"
+        assert len(list((tmp_path / "tour" / "cache").iterdir())) == 1
+        assert (tmp_path / "tour" / "render" / "fonts" / ".key").exists()
+        assert not list((tmp_path / "o").glob("*.tower*"))
+        assert gpu.summary()["rendered_24h"] == 2
+    finally:
+        t.stopped = True
+
+
+def test_render_falls_back_to_server_when_tower_does_not_take_it(monkeypatch, tmp_path):
+    import subprocess
+    from app.pipeline import render, subtitles
+    monkeypatch.setattr(get_settings(), "gpu_token", "secret-test")
+    _fake_presence({"render": "libx264"})
+    monkeypatch.setattr(gpu, "RENDER_PICKUP", 1)
+    src = tmp_path / "s.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30:duration=3",
+                    "-f", "lavfi", "-i", "sine=duration=3", "-pix_fmt", "yuv420p", "-shortest", str(src)], check=True)
+    out = tmp_path / "o" / "c.mp4"
+    render.render(src, 0, 2, subtitles.build_ass([], 0, 2, "DejaVu Sans", "", "Test"), out)
+    assert _probe(out, "stream=r_frame_rate") == "30/1"  # monté par le serveur
+    with gpu.db.session() as s:
+        job = s.exec(gpu.select(GpuJob).where(GpuJob.kind == "render")).all()[-1]
+    assert job.status == "lost"
+    gpu._presence_file().unlink(missing_ok=True)
+
+
+def test_tower_args_placeholders_and_quality(tmp_path):
+    src, out = tmp_path / "src.mp4", tmp_path / "o" / "c.mp4"
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "c.ass").write_text("x")
+    png = tmp_path / "p.png"
+    png.write_bytes(b"x")
+    cmd = ["ffmpeg", "-y", "-ss", "0", "-i", str(src), "-ss", "4", "-i", str(src), "-i", str(png),
+           "-filter_complex", "[0:v]fps=30[a];color=c=red:s=10x10:r=30[bar];[a],ass=c.ass[v]",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+           "-c:a", "aac", "-b:a", "192k", str(out)]
+    args, files = gpu.tower_args(cmd, src, out, out.parent)
+    assert args.count("{SRC}") == 2 and "{OUT}" in args and "{VIDEO}" in args and "libx264" not in args
+    fc = args[args.index("-filter_complex") + 1]
+    assert "fps=60" in fc and ":r=60[" in fc and "ass=c.ass:fontsdir=fonts" in fc
+    assert "320k" in args and "in0.png" in args
+    assert [n for _, n in files] == ["in0.png", "c.ass"]
+    assert tower.video_args(tower.DEFAULTS, "libx264")[:6] == ["-c:v", "libx264", "-preset", "slow", "-crf", "16"]
+
+
+def test_pretranscribe_only_uses_the_tower(monkeypatch, tmp_path):
+    monkeypatch.setattr(get_settings(), "gpu_token", "secret-test")
+    _fake_presence({}, age=3600)  # tour éteinte : rien n'est transcrit sur le serveur
+    wav = make_wav(tmp_path / "audio.wav", 30)
+    called = []
+    monkeypatch.setattr(transcribe, "_get_model", lambda: called.append(1))
+    assert transcribe.transcribe(wav, tmp_path / "transcript.json", tower_only=True) is None
+    assert not called and not (tmp_path / "transcript.json").exists()
+    assert transcribe.lock(tmp_path / "transcript.json") is transcribe.lock(tmp_path / "transcript.json")

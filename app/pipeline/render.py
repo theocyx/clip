@@ -12,6 +12,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .. import gpu
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -323,6 +324,10 @@ def render(src: Path, start: float, end: float, ass_text: str, out: Path, overla
     pieces = ([teaser] if teaser else []) + list(cuts or [(start, end)])
     loud = measure_loudness(src.resolve(), pieces)
     ov = (overlay, overlay_seconds, cam, teaser, cuts, punch, bar, loud, extras)
+    if gpu.can("render"):  # tour gaming allumée : montage en qualité maximale (60 i/s, encodage lent et fin)
+        cmd = build_cmd(src.resolve(), start, end, ass_name, out.resolve(), "libx264", *ov)
+        if gpu.render(cmd, src.resolve(), out.resolve(), out.parent.resolve()):
+            return out
     proc = _run(src, start, end, ass_name, out, codec, *ov)
     if proc.returncode != 0 and codec.endswith("_vaapi"):
         log.warning("Encodage GPU impossible, passage au CPU (libx264) : %s", proc.stderr.strip()[-300:])

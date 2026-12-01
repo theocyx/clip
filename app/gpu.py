@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,7 +27,7 @@ from .config import get_settings
 from .models import GpuJob, Video, now
 
 log = logging.getLogger(__name__)
-KINDS = ("llm", "transcribe")  # ordre de priorité : une question à l'IA passe avant une transcription
+KINDS = ("llm", "render", "transcribe")  # ordre de priorité : IA, puis montage, puis transcription
 FINAL = ("done", "failed", "lost")
 
 
@@ -85,7 +87,8 @@ def _count_done() -> None:
 # ---------- Côté site : ce que la tour demande ----------
 
 def job_view(job: GpuJob) -> dict:
-    return {"id": job.id, "kind": job.kind, "payload": json.loads(job.payload or "{}"), "has_input": bool(job.input)}
+    payload = {k: v for k, v in json.loads(job.payload or "{}").items() if not k.startswith("_")}
+    return {"id": job.id, "kind": job.kind, "payload": payload, "has_input": bool(job.input)}
 
 
 def pending(kind: str = "llm") -> int:
@@ -318,6 +321,155 @@ def transcribe(wav: Path, partial: Path, start: float, length: float, total: flo
         upload.unlink(missing_ok=True)
 
 
+# ---------- Montage des Shorts sur la tour (qualité maximale) ----------
+
+HQ_FPS = 60  # sur la tour : 60 images/s (les lives Twitch le sont souvent) au lieu de 30
+RENDER_PICKUP = 240  # s : montage pas pris par la tour (occupée) au bout de ce délai → fait sur le serveur
+RENDER_TIMEOUT = 1800
+FONT_DIRS = (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"))
+
+
+def tower_args(cmd: list[str], src: Path, out: Path, cwd: Path) -> tuple[list[str], list[tuple[Path, str]]]:
+    """Commande ffmpeg du serveur → commande pour la tour : source « {SRC} », sortie « {OUT} », encodage
+    « {VIDEO} » (choisi par la tour), images et sous-titres copiés à côté (noms relatifs), polices du serveur,
+    60 images/s et son à 320 kb/s. Lève ValueError si la commande n'a pas la forme attendue."""
+    args = list(cmd[1:])
+    i, j = args.index("-c:v"), args.index("-colorspace")
+    args[i:j] = ["{VIDEO}"]
+    files: list[tuple[Path, str]] = []
+    for k, a in enumerate(args):
+        prev = args[k - 1] if k else ""
+        if a == str(src):
+            args[k] = "{SRC}"
+        elif a == str(out):
+            args[k] = "{OUT}"
+        elif prev == "-i":
+            p = Path(a) if Path(a).is_absolute() else cwd / a
+            name = f"in{len(files)}{p.suffix}"
+            files.append((p, name))
+            args[k] = name
+        elif prev == "-filter_complex":
+            f = a.replace("fps=30", f"fps={HQ_FPS}").replace(":r=30[", f":r={HQ_FPS}[")
+
+            def ass(m):
+                files.append((cwd / m.group(1), m.group(1)))
+                return f",ass={m.group(1)}:fontsdir=fonts"
+            args[k] = re.sub(r",ass=([\w.\-]+)", ass, f)
+        elif prev == "-b:a":
+            args[k] = "320k"
+    if "{SRC}" not in args or "{OUT}" not in args:
+        raise ValueError("commande inattendue")
+    for p, _ in files:
+        if not p.is_file():
+            raise ValueError(f"fichier absent : {p}")
+    return args, files
+
+
+def fonts_zip() -> Path:
+    """Polices du serveur (Montserrat, Inter…) pour que les sous-titres soient identiques sur la tour."""
+    out = get_settings().data_dir / "tower_fonts.zip"
+    fonts = sorted(p for d in FONT_DIRS if d.is_dir() for p in d.rglob("*")
+                   if p.suffix.lower() in (".ttf", ".otf", ".ttc"))
+    key = f"{len(fonts)}-{sum(p.stat().st_size for p in fonts)}"
+    mark = out.with_suffix(".key")
+    if not out.exists() or not mark.exists() or mark.read_text() != key:
+        tmp = out.with_suffix(f".{os.getpid()}.tmp")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+            for p in fonts:
+                z.write(p, p.name)
+        tmp.replace(out)
+        mark.write_text(key)
+    return out
+
+
+def fonts_key() -> str:
+    try:
+        fonts_zip()
+        return (get_settings().data_dir / "tower_fonts.key").read_text()
+    except OSError:
+        return ""
+
+
+def _render_job(job_id: int, name: str) -> GpuJob | None:
+    job = get(job_id)
+    if job is None or job.kind != "render" or job.status != "running" or job.worker != name[:60]:
+        return None
+    return job
+
+
+def output_tmp(job_id: int, name: str) -> Path | None:
+    """Fichier où recevoir la vidéo montée par la tour (None si le montage n'est plus à elle)."""
+    job = _render_job(job_id, name)
+    out = Path(json.loads(job.payload).get("_out", "")) if job else None
+    return out.with_name(out.name + ".tower") if out and out.name else None
+
+
+def save_output(job_id: int, name: str, tmp: Path) -> bool:
+    """Met la vidéo reçue à sa place, si le montage est toujours confié à la tour."""
+    job = _render_job(job_id, name)
+    if job is None or not tmp.is_file() or tmp.stat().st_size < 1000:
+        return False
+    tmp.replace(json.loads(job.payload)["_out"])
+    return True
+
+
+def render(cmd: list[str], src: Path, out: Path, cwd: Path) -> bool:
+    """Fait monter le Short par la tour, en qualité maximale. Faux si elle ne l'a pas fait (éteinte, occupée trop
+    longtemps, erreur) : le serveur le monte alors lui-même."""
+    try:
+        args, files = tower_args(cmd, src, out, cwd)
+    except ValueError as e:
+        log.warning("Tour gaming : montage non confiable (%s)", e)
+        return False
+    bundle = out.with_name(out.stem + ".tower.zip")
+    with zipfile.ZipFile(bundle, "w") as z:
+        for p, name in files:
+            z.write(p, name)
+    st = src.stat()
+    key = re.sub(r"[^\w.-]", "_", f"{st.st_size}-{int(st.st_mtime)}-{src.name}")[-120:]
+    out.unlink(missing_ok=True)
+    job_id = _create("render", {"args": args, "src_key": key, "src_size": st.st_size, "fonts": fonts_key(),
+                                "_src": str(src), "_out": str(out)}, input=str(bundle))
+    t0 = time.monotonic()
+    try:
+        while True:
+            time.sleep(1)
+            job = get(job_id)
+            if job is None:
+                return False
+            if job.status == "done":
+                if out.is_file() and out.stat().st_size > 1000:
+                    log.info("Short monté par la tour gaming en %d s", time.monotonic() - t0)
+                    return True
+                log.warning("Tour gaming : montage annoncé fini mais vidéo absente, fait sur le serveur")
+                return False
+            if job.status in FINAL:
+                log.warning("Tour gaming : montage échoué (%s), fait sur le serveur", job.error[:200])
+                return False
+            waited = time.monotonic() - t0
+            why = ""
+            if job.status == "queued" and (not online() or waited > RENDER_PICKUP):
+                why = "tour éteinte ou occupée"
+            elif job.status == "running" and _silent(job):
+                why = "la tour ne répond plus"
+            elif waited > RENDER_TIMEOUT:
+                why = "trop long"
+            if why:
+                _drop(job_id, why)
+                log.warning("Tour gaming : montage %s, fait sur le serveur", why)
+                return False
+    finally:
+        bundle.unlink(missing_ok=True)
+
+
+def source_path(job_id: int) -> Path | None:
+    job = get(job_id)
+    if job is None or job.kind != "render" or job.status != "running":
+        return None
+    p = Path(json.loads(job.payload).get("_src", ""))
+    return p if p.name and p.is_file() else None
+
+
 def drop_orphans() -> int:
     """Au démarrage du worker : les calculs d'avant le redémarrage n'ont plus personne qui les attend."""
     with db.session() as s:
@@ -359,7 +511,8 @@ def summary() -> dict:
     seen = st.get("seen")
     return {"enabled": enabled(), "online": st["online"], "name": st.get("name", ""),
             "seen": datetime.fromtimestamp(seen, timezone.utc).replace(tzinfo=None) if seen else None,
-            "whisper": caps.get("transcribe") or "", "llm": caps.get("llm") or "",
+            "whisper": caps.get("transcribe") or "", "llm": caps.get("llm") or "", "render": caps.get("render") or "",
+            "rendered_24h": sum(j.status == "done" and j.kind == "render" for j in recent),
             "done_24h": sum(j.status == "done" for j in recent),
             "transcribed_24h": sum(j.status == "done" and j.kind == "transcribe" for j in recent),
             "lost_24h": sum(j.status in ("lost", "failed") for j in recent),

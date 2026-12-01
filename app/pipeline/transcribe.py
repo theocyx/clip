@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import wave
 from pathlib import Path
@@ -94,8 +95,27 @@ def _cut_point(wav: Path, start: float, end: float) -> float:
     return a + (int(rms.argmin()) + 0.5) * (end - a) / n
 
 
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def lock(path: Path) -> threading.Lock:
+    """Verrou par fichier : la transcription à l'avance (tour gaming) et le traitement ne font jamais le même
+    travail en même temps ; le second attend puis reprend le résultat du premier."""
+    with _locks_guard:
+        return _locks.setdefault(str(path), threading.Lock())
+
+
 def transcribe(wav: Path, out_json: Path, total: float | None = None, on_progress=None,
-               should_stop=None) -> list[dict]:
+               should_stop=None, tower_only: bool = False) -> list[dict] | None:
+    """tower_only : seulement par la tour gaming ; None si elle n'a pas tout transcrit (le reste se fera plus tard
+    sur le serveur, à partir de là où elle s'est arrêtée)."""
+    with lock(out_json):
+        return _transcribe(wav, out_json, total, on_progress, should_stop, tower_only)
+
+
+def _transcribe(wav: Path, out_json: Path, total: float | None = None, on_progress=None,
+                should_stop=None, tower_only: bool = False) -> list[dict] | None:
     """Retourne [{start, end, text, words: [{start, end, word}]}] et l'écrit dans out_json.
 
     `on_progress(pct)` reçoit l'avancement (0-100) ; si `should_stop()` devient vrai, lève
@@ -115,6 +135,8 @@ def transcribe(wav: Path, out_json: Path, total: float | None = None, on_progres
         if outcome == "stopped":
             raise Interrupted()
         result, pos = load_partial(part)
+    if tower_only and pos < length - 0.5:
+        return None
     t0 = last = time.monotonic()
     with open(part, "a") as f:
         def save(item: dict) -> None:
