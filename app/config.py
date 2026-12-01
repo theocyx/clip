@@ -143,7 +143,7 @@ class Settings(BaseSettings):
     title_memory_days: float = 7  # un titre ne doit pas ressembler à un titre des N derniers jours
     spread_posts: bool = True  # répartit les envois restants du jour sur les heures qui restent
     quiet_hours: str = "1-8"  # jamais d'envoi à ces heures (heure de Paris), même en mode GTA 6. Vide = aucune
-    publish_min_llm: float = 7  # clips notés sous ce score (sur 10) par l'IA : pas publiés automatiquement
+    publish_min_llm: float = 8  # clips notés sous ce score (sur 10) par l'IA : jamais publiés automatiquement (ni en réserve)
     # Seuil strict : seuls les clips dans les N % meilleurs scores des QUALITY_DAYS derniers jours partent tout seuls
     publish_top_pct: float = 20  # 0 = pas de seuil relatif
     quality_days: float = 7

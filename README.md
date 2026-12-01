@@ -194,7 +194,7 @@ Analyser des vidéos modèles (planches d'images + rythme du montage, rangées d
 | `DIVERSE_LAST` / `DIVERSE_MIN_RATIO` | pas le même streamer que les N derniers Shorts si un autre clip vaut au moins ce ratio du meilleur | 2 / 0.7 |
 | `TITLE_MEMORY_DAYS` | un nouveau titre ne doit ressembler à aucun titre publié sur cette durée (jours) | 7 |
 | `QUIET_HOURS` | aucun envoi à ces heures, même en mode GTA 6 | 1-8 |
-| `PUBLISH_MIN_LLM` / `TOPIC_ONLY` / `QUEUE_MAX_HOURS` | tri de la file : note IA minimum, GTA seulement, fraîcheur max (h) | 7 / true / 36 |
+| `PUBLISH_MIN_LLM` / `TOPIC_ONLY` / `QUEUE_MAX_HOURS` | tri de la file : note IA minimum, GTA seulement, fraîcheur max (h) | 8 / true / 36 |
 | `PUBLISH_TOP_PCT` / `QUALITY_DAYS` | seuil strict : seuls les N % meilleurs clips des derniers jours partent tout seuls | 20 / 7 |
 | `POLISH` | avant l'envoi, l'IA relit chaque clip retenu avec les leçons des stats (2e avis, titre, question) | true |
 | `REVIEW_AGE_HOURS` / `BURST_MINUTES` | analyse de chaque Short publié à cet âge / écart sous lequel un envoi compte comme rafale | 24 / 20 |
