@@ -190,6 +190,7 @@ Analyser des vidéos modèles (planches d'images + rythme du montage, rangées d
 | `POST_GAP_FLOOR` | écart minimum imposé entre deux Shorts (min), envois répartis sur la journée | 30 |
 | `PACE` / `PACE_START` / `PACE_MIN` / `PACE_MAX` | rythme auto : Shorts max par jour, +2 tant que les vues à 24 h tiennent (≥ 85 % de la référence), −2 sous 75 %, plancher sous 50 % ; un changement par 48 h au plus (carte Stats) | true / 12 / 8 / 16 |
 | `DAILY_CAP` | Shorts max par jour si `PACE=false` (0 = aucun) | 10 |
+| Forçage (Stats → Rythme de publication) | forcer N Shorts/jour pendant D jours à la main, sans frein auto ; le rythme auto reprend ensuite, et ne juge que les Shorts publiés après | — |
 | `DIVERSE_LAST` / `DIVERSE_MIN_RATIO` | pas le même streamer que les N derniers Shorts si un autre clip vaut au moins ce ratio du meilleur | 2 / 0.7 |
 | `TITLE_MEMORY_DAYS` | un nouveau titre ne doit ressembler à aucun titre publié sur cette durée (jours) | 7 |
 | `QUIET_HOURS` | aucun envoi à ces heures, même en mode GTA 6 | 1-8 |

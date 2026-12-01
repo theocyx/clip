@@ -600,6 +600,8 @@ def open_at(t: datetime) -> bool:
 def post_limit(platform: str = "youtube") -> int:
     """Envois max par jour (depuis minuit), 0 = pas de limite. Réglage de l'interface, sinon le .env."""
     cfg = get_settings()
+    if pace.forced():  # forçage décidé à la main : il prime sur la limite réglée dans l'interface
+        return pace.level()
     if gta6.active() and cfg.gta6_max_posts_per_day > 0:
         return _capped(cfg.gta6_max_posts_per_day)
     ui = platforms.daily_limit(platform)
