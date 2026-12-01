@@ -3,7 +3,8 @@
 Tourne en fond sous Windows (lancé à l'ouverture de session par install.ps1). Toutes les 3 s il demande au serveur
 s'il y a du travail :
 - transcription : Whisper large-v3 (whisper.cpp, carte graphique via Vulkan) ;
-- question à l'IA : Ollama avec un modèle plus gros que celui du serveur (qwen2.5:14b par défaut).
+- question à l'IA : Ollama avec un modèle plus gros que celui du serveur (qwen2.5:14b par défaut) ;
+- montage des Shorts en qualité maximale (60 images/s, x264 lent et fin, son 320 kb/s).
 
 Si ce PC s'éteint ou se met en veille au milieu d'un calcul, le serveur s'en rend compte et termine lui-même.
 Aucune dépendance : Python 3.10+ seul (bibliothèque standard).
@@ -49,6 +50,11 @@ DEFAULTS = {
     "llm_model": "qwen2.5:14b",
     "poll_seconds": 3,
     "chunk_seconds": 600,
+    # montage : "libx264" (meilleure image, processeur) ou "h264_amf" (carte graphique AMD, plus rapide)
+    "render_encoder": "libx264",
+    "render_preset": "slow",
+    "render_crf": 16,
+    "render_cache": 3,  # vidéos sources gardées (une source sert à plusieurs Shorts)
 }
 CHUNK_SEARCH = 15.0  # la coupure entre deux morceaux se fait sur le passage le plus calme des 15 dernières s
 
@@ -84,10 +90,22 @@ class Server:
         with self._req("POST", path, body, timeout) as r:
             return json.loads(r.read() or b"{}")
 
-    def download(self, job_id: int, dest: Path) -> Path:
-        with self._req("GET", f"/jobs/{job_id}/input", timeout=120) as r, open(dest, "wb") as f:
+    def download(self, job_id: int, dest: Path, what: str = "input") -> Path:
+        path = f"/jobs/{job_id}/{what}" if what != "fonts" else "/fonts"
+        part = dest.with_name(dest.name + ".part")
+        with self._req("GET", path, timeout=120) as r, open(part, "wb") as f:
             shutil.copyfileobj(r, f, 1 << 20)
+        part.replace(dest)
         return dest
+
+    def upload(self, job_id: int, path: Path) -> dict:
+        with open(path, "rb") as f:
+            req = urllib.request.Request(f"{self.base}/jobs/{job_id}/output", data=f, method="POST", headers={
+                "Authorization": f"Bearer {self.cfg['token']}", "Content-Type": "video/mp4",
+                "Content-Length": str(path.stat().st_size), "X-Tower-Name": self.cfg["name"],
+                "User-Agent": "clip-tower"})
+            with urllib.request.urlopen(req, timeout=300) as r:
+                return json.loads(r.read() or b"{}")
 
 
 # ---------- Ce que ce PC sait faire ----------
@@ -115,10 +133,32 @@ def capabilities(cfg: dict) -> dict:
     if Path(cfg["whisper_cli"]).exists() and Path(cfg["whisper_model"]).exists() and shutil.which(cfg["ffmpeg"]):
         caps["transcribe"] = Path(cfg["whisper_model"]).stem.removeprefix("ggml-")
     caps["beat"] = 1  # signes de vie pendant les calculs
+    enc = render_encoder(cfg)
+    if enc:
+        caps["render"] = enc
     want = cfg.get("llm_model") or ""
     if want and any(m in (want, want + ":latest") for m in ollama_models(cfg)):
         caps["llm"] = want
     return caps
+
+
+def ffmpeg_has(cfg: dict, what: str, name: str) -> bool:
+    try:
+        r = subprocess.run([cfg["ffmpeg"], "-hide_banner", f"-{what}"], capture_output=True, text=True, timeout=30,
+                           errors="replace", creationflags=_NO_WINDOW)
+        return any(name in line.split()[:2] for line in (r.stdout or "").splitlines())
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def render_encoder(cfg: dict) -> str:
+    """Encodeur du montage, "" si ce ffmpeg ne peut pas monter (pas de sous-titres ass ou pas d'encodeur)."""
+    if not shutil.which(cfg["ffmpeg"]) or not ffmpeg_has(cfg, "filters", "ass"):
+        return ""
+    want = cfg.get("render_encoder") or "libx264"
+    if want != "libx264" and ffmpeg_has(cfg, "encoders", want):
+        return want
+    return "libx264" if ffmpeg_has(cfg, "encoders", "libx264") else ""
 
 
 # ---------- Question à l'IA ----------
@@ -286,6 +326,93 @@ def run_transcribe(cfg: dict, srv: Server, job: dict, between=None) -> dict:
     return {"seconds": round(time.monotonic() - t0, 1)}
 
 
+# ---------- Montage ----------
+
+def video_args(cfg: dict, encoder: str) -> list[str]:
+    """Encodage en qualité maximale : les plateformes réencodent derrière, plus l'image de départ est propre,
+    plus le Short reste net après."""
+    crf = int(cfg.get("render_crf") or 16)
+    if encoder == "h264_amf":
+        return ["-c:v", "h264_amf", "-usage", "transcoding", "-quality", "quality", "-rc", "cqp",
+                "-qp_i", str(crf), "-qp_p", str(crf + 2), "-qp_b", str(crf + 4), "-profile:v", "high",
+                "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-preset", cfg.get("render_preset") or "slow", "-crf", str(crf),
+            "-profile:v", "high", "-x264-params", "aq-mode=3", "-pix_fmt", "yuv420p"]
+
+
+def cached_source(cfg: dict, srv: Server, job: dict) -> Path:
+    """Vidéo source en cache (téléchargée une seule fois pour tous les Shorts d'une même vidéo)."""
+    cache = HOME / "cache"
+    cache.mkdir(exist_ok=True)
+    key = "".join(c if c.isalnum() or c in "._-" else "_" for c in job["payload"]["src_key"])
+    dest = cache / key
+    size = int(job["payload"].get("src_size") or 0)
+    if not dest.exists() or (size and dest.stat().st_size != size):
+        old = sorted((p for p in cache.iterdir() if p.is_file() and p != dest), key=lambda p: p.stat().st_mtime)
+        for p in old[:max(0, len(old) - int(cfg.get("render_cache") or 3) + 1)]:
+            p.unlink(missing_ok=True)
+        t0 = time.monotonic()
+        srv.download(job["id"], dest, "source")
+        log.info("Source %s téléchargée (%d Mo en %d s)", key, dest.stat().st_size >> 20, time.monotonic() - t0)
+    os.utime(dest)
+    return dest
+
+
+def render_dir(cfg: dict, srv: Server, job: dict) -> Path:
+    """Dossier de travail du montage, avec les polices du serveur dans fonts/ (mises à jour si besoin)."""
+    work = HOME / "render"
+    fonts = work / "fonts"
+    fonts.mkdir(parents=True, exist_ok=True)
+    key = str(job["payload"].get("fonts") or "")
+    mark = fonts / ".key"
+    if key and (not mark.exists() or mark.read_text() != key):
+        import zipfile
+        z = srv.download(job["id"], work / "fonts.zip", "fonts")
+        with zipfile.ZipFile(z) as zf:
+            zf.extractall(fonts)
+        z.unlink(missing_ok=True)
+        mark.write_text(key)
+    for p in work.iterdir():  # restes du montage précédent
+        if p.is_file():
+            p.unlink(missing_ok=True)
+    return work
+
+
+def run_render(cfg: dict, srv: Server, job: dict) -> dict:
+    import zipfile
+    payload, jid = job["payload"], job["id"]
+    src = cached_source(cfg, srv, job)
+    work = render_dir(cfg, srv, job)
+    bundle = srv.download(jid, work / "bundle.zip")
+    with zipfile.ZipFile(bundle) as zf:
+        zf.extractall(work)
+    bundle.unlink(missing_ok=True)
+    out = work / "out.mp4"
+    enc = render_encoder(cfg) or "libx264"
+    t0 = time.monotonic()
+    for e in dict.fromkeys([enc, "libx264"]):  # AMF qui échoue : on refait avec x264
+        args = []
+        for a in payload["args"]:
+            if a == "{VIDEO}":
+                args += video_args(cfg, e)
+            else:
+                args.append({"{SRC}": str(src), "{OUT}": str(out)}.get(a, a))
+        r = subprocess.run([cfg["ffmpeg"]] + args, cwd=work, capture_output=True, text=True, errors="replace",
+                           creationflags=_NO_WINDOW)
+        if r.returncode == 0 and out.exists():
+            enc = e
+            break
+        log.warning("Montage %d avec %s échoué : %s", jid, e, (r.stderr or "")[-400:])
+    else:
+        raise RuntimeError(f"ffmpeg : {(r.stderr or '')[-600:]}")
+    secs = round(time.monotonic() - t0, 1)
+    if not srv.upload(jid, out).get("ok"):
+        raise Cancelled()
+    log.info("Montage %d : %s en %.0f s (%d Mo)", jid, enc, secs, out.stat().st_size >> 20)
+    out.unlink(missing_ok=True)
+    return {"seconds": secs, "encoder": enc}
+
+
 # ---------- Boucle principale ----------
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -313,7 +440,7 @@ class Tower:
 
     def poll(self, kinds: list[str] | None = None) -> dict | None:
         caps = self.refresh_caps()
-        kinds = [k for k in (kinds or ["llm", "transcribe"]) if k in caps]
+        kinds = [k for k in (kinds or ["llm", "render", "transcribe"]) if k in caps]
         return self.srv.post("/poll", {"caps": caps, "kinds": kinds}).get("job")
 
     def heartbeat(self, jid: int, done: "threading.Event") -> None:
@@ -335,6 +462,8 @@ class Tower:
                 result = run_llm(self.cfg, job["payload"])
             elif kind == "transcribe":
                 result = run_transcribe(self.cfg, self.srv, job, self.serve_llm)
+            elif kind == "render":
+                result = run_render(self.cfg, self.srv, job)
             else:
                 raise RuntimeError(f"calcul inconnu : {kind}")
             self.srv.post(f"/jobs/{jid}/done", {"result": result})
@@ -356,11 +485,11 @@ class Tower:
             pass
 
     def serve_llm(self) -> None:
-        """Entre deux morceaux de transcription : répond aux questions à l'IA en attente (le serveur attend),
-        puis libère la mémoire de la carte graphique pour Whisper."""
+        """Entre deux morceaux de transcription : répond aux questions à l'IA et fait les montages en attente
+        (le serveur attend), puis libère la mémoire de la carte graphique pour Whisper."""
         try:
             for _ in range(50):
-                job = self.poll(["llm"])
+                job = self.poll(["llm", "render"])
                 if not job:
                     return
                 self.run(job)
@@ -414,6 +543,7 @@ def check(cfg: dict) -> int:
     caps = capabilities(cfg)
     print(f"Whisper : {caps.get('transcribe') or 'NON (whisper-cli, modèle ou ffmpeg introuvable)'}")
     print(f"IA      : {caps.get('llm') or 'NON (Ollama arrêté ou modèle ' + cfg['llm_model'] + ' absent)'}")
+    print(f"Montage : {caps.get('render') or 'NON (ffmpeg sans libass ou sans encodeur)'}")
     if caps.get("transcribe"):
         flags = whisper_flags(cfg)
         with tempfile.TemporaryDirectory() as tmp:

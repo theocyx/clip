@@ -315,8 +315,8 @@ def drop_stale() -> int:
     return len(old)
 
 
-def next_video() -> Video | None:
-    """Prochaine vidéo téléchargée à traiter : la plus récente d'abord (en mode GTA 6, l'ordre de priorité)."""
+def videos_todo() -> list[Video]:
+    """Vidéos téléchargées à traiter, dans l'ordre : la plus récente d'abord (en mode GTA 6, l'ordre de priorité)."""
     drop_stale()
     with db.session() as s:
         q = select(Video).where(Video.status == "downloaded").order_by(col(Video.created_at).desc())
@@ -324,13 +324,45 @@ def next_video() -> Video | None:
         todo = [v for v in s.exec(q).all() if not gpu.hold(v)]
         if not gta6.active():
             if not get_settings().source_priority:
-                return todo[0] if todo else None
+                return todo
             # les streamers dont les clips marchent le mieux d'abord, puis le plus récent
-            return min(todo, key=lambda v: (-growth.source_tier(v.source_id), -v.created_at.timestamp()),
-                       default=None)
+            return sorted(todo, key=lambda v: (-growth.source_tier(v.source_id), -v.created_at.timestamp()))
         # mode GTA 6 : les lives GTA 6 des plus gros streamers passent devant
         srcs = {x.id: x for x in s.exec(select(Source)).all()}
-        return min(todo, key=lambda v: gta6.process_priority(v, srcs.get(v.source_id)), default=None)
+        return sorted(todo, key=lambda v: gta6.process_priority(v, srcs.get(v.source_id)))
+
+
+def next_video() -> Video | None:
+    todo = videos_todo()
+    return todo[0] if todo else None
+
+
+current_video: int | None = None  # vidéo en cours de traitement (process_loop)
+
+
+def pretranscribe_loop():
+    """Pendant que le serveur monte une vidéo, la tour gaming transcrit déjà les suivantes : le traitement
+    enchaîne ensuite directement sur l'analyse. Rien ne se fait sur le serveur ici (tour éteinte = on attend)."""
+    tried: set[int] = set()
+    while not stop.is_set():
+        if process.stopping.is_set():
+            return
+        if not gpu.can("transcribe"):
+            stop.wait(20)
+            continue
+        v = next((x for x in videos_todo() if x.id != current_video and x.id not in tried
+                  and not (process.video_dir(x.id) / "transcript.json").exists()), None)
+        if not v:
+            stop.wait(15)
+            continue
+        tried.add(v.id)
+        try:
+            log.info("Transcription à l'avance par la tour gaming : « %s »", v.title)
+            process.pretranscribe(v.id)
+        except process.Interrupted:
+            return
+        except Exception as e:
+            log.warning("Transcription à l'avance de « %s » impossible : %s", v.title, e)
 
 
 def next_download() -> Video | None:
@@ -384,6 +416,8 @@ def process_loop():
         if not v:
             stop.wait(10)
             continue
+        global current_video
+        current_video = v.id
         try:
             log.info("Traitement de « %s »", v.title)
             n = process.process(v.id)
@@ -1051,7 +1085,7 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     crashed = health.started("worker")
     threads = [threading.Thread(target=supervised(f), daemon=True, name=f.__name__)
-               for f in (poll_loop, record_loop, download_loop, process_loop, publish_loop, stats_loop, maintenance_loop,
+               for f in (poll_loop, record_loop, download_loop, process_loop, pretranscribe_loop, publish_loop, stats_loop, maintenance_loop,
                          discover_loop, news_loop, compil_loop, community_loop)]
     for t in threads:
         t.start()
