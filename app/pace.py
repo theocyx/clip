@@ -10,6 +10,9 @@ Le plafond de Shorts par jour part de PACE_START et bouge tout seul, au plus une
 La référence = médiane des vues à 24 h des clips GTA des PACE_REF_DAYS derniers jours, recalculée à chaque
 changement (et après une semaine sans changement). Seuls les clips GTA comptent : actus et histoires font
 beaucoup moins de vues et fausseraient la comparaison.
+
+Forçage (`force`, bouton sur Stats) : N Shorts par jour jusqu'à une date, sans frein ni hausse automatiques.
+À la fin, le rythme auto reprend à son niveau d'avant et ne juge que les Shorts publiés après le forçage.
 """
 from __future__ import annotations
 
@@ -28,6 +31,8 @@ from .models import Clip, Post, PostStat, Video, now
 log = logging.getLogger(__name__)
 
 KEY = "pace"
+FORCE_KEY = "pace_force"  # {"level": 16, "until": iso UTC, "since": iso UTC}
+FORCE_MAX = 50
 HISTORY = 12  # changements gardés pour l'affichage
 REBASE_DAYS = 7  # sans changement depuis une semaine : nouvelle référence (la tendance GTA évolue)
 
@@ -56,9 +61,49 @@ def _save(st: dict) -> None:
     platforms._put(KEY, json.dumps(st, ensure_ascii=False))
 
 
+def _forced_raw() -> dict | None:
+    try:
+        f = json.loads(platforms._get(FORCE_KEY) or "null")
+        if isinstance(f, dict) and int(f.get("level", 0)) > 0:
+            return {**f, "level": min(FORCE_MAX, int(f["level"])), "until": datetime.fromisoformat(f["until"])}
+    except (ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def forced(at: datetime | None = None) -> dict | None:
+    """Forçage en cours : {"level", "until" (UTC sans fuseau)}, sinon None."""
+    f = _forced_raw()
+    return f if f and f["until"] > (at or now()) else None
+
+
+def force(n: int, days: float = 3, until: datetime | None = None) -> dict:
+    """Force n Shorts par jour jusqu'à `until` (défaut : dans `days` jours), sans frein automatique."""
+    n = max(1, min(FORCE_MAX, int(n)))
+    end = until or now() + timedelta(days=max(0.0, float(days)))
+    platforms._put(FORCE_KEY, json.dumps({"level": n, "until": end.isoformat(timespec="minutes"),
+                                          "since": now().isoformat(timespec="minutes")}))
+    log.info("Rythme forcé : %d Shorts/jour jusqu'au %s (UTC)", n, end.isoformat(timespec="minutes"))
+    return forced() or {}
+
+
+def unforce() -> None:
+    """Fin du forçage tout de suite : le rythme auto reprend."""
+    if platforms._get(FORCE_KEY) is not None:
+        platforms._put(FORCE_KEY, None)
+        st = state()
+        st["since"], st["ref"] = now().isoformat(), None  # ne juge que ce qui est publié à partir de maintenant
+        st["reason"] = f"forçage arrêté : retour au rythme auto ({st['level']}/jour)"
+        _save(st)
+
+
 def level() -> int:
-    """Shorts max par jour et par plateforme : le rythme auto (PACE=true), sinon DAILY_CAP (0 = aucun)."""
+    """Shorts max par jour et par plateforme : le forçage s'il y en a un, sinon le rythme auto (PACE=true),
+    sinon DAILY_CAP (0 = aucun)."""
     cfg = get_settings()
+    f = forced()
+    if f:
+        return f["level"]
     if not cfg.pace:
         return max(0, cfg.daily_cap)
     return state()["level"]
@@ -136,12 +181,39 @@ def decide(lvl: int, med: float, ref: float, used: int) -> tuple[int, str]:
     return lvl, f"on garde {lvl} Shorts/jour (vues à {pct} de la référence)"
 
 
+def _end_of_force(t: datetime) -> dict | None:
+    """Forçage en cours : le rythme auto attend sa fin (il jugera les Shorts publiés après). Forçage terminé :
+    on le retire et on prévient. Renvoie l'état si le forçage est encore en cours."""
+    f = _forced_raw()
+    if not f:
+        return None
+    st = state()
+    if f["until"] > t:
+        st["since"], st["ref"] = f["until"].isoformat(), None
+        st["reason"] = (f"forcé à {f['level']} Shorts/jour jusqu'au {_local(f['until'])}, sans frein ; "
+                        f"le rythme auto ({st['level']}/jour) reprend ensuite")
+        _save(st)
+        return st
+    platforms._put(FORCE_KEY, None)
+    st["reason"] = f"fin du forçage à {f['level']}/jour : retour au rythme auto ({st['level']}/jour)"
+    _save(st)
+    notify.send(f"⏱️ Fin du forçage à {f['level']} Shorts/jour : retour au rythme auto ({st['level']}/jour).")
+    return None
+
+
+def _local(t: datetime) -> str:
+    return t.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(get_settings().timezone)).strftime("%d/%m %H:%M")
+
+
 def update(at: datetime | None = None) -> dict:
     """Appelé après chaque relevé de stats. Renvoie l'état (avec "changed" si le plafond a bougé)."""
     cfg = get_settings()
+    t = at or now()
+    held = _end_of_force(t)
+    if held is not None:
+        return held
     if not cfg.pace:
         return {}
-    t = at or now()
     st = state()
     first = platforms._get(KEY) is None
     since = datetime.fromisoformat(st["since"])
@@ -187,14 +259,15 @@ def update(at: datetime | None = None) -> dict:
 def status() -> dict:
     """Pour l'interface : plafond du jour, bornes, dernière raison, derniers changements (heure locale)."""
     cfg = get_settings()
+    f = forced()
+    force_info = {"forced": f["level"] if f else None, "forced_until": _local(f["until"]) if f else ""}
     if not cfg.pace:
-        return {"on": False, "level": max(0, cfg.daily_cap)}
+        return {"on": False, "level": max(0, cfg.daily_cap), **force_info}
     st = state()
-    tz = ZoneInfo(cfg.timezone)
 
     def local(iso: str) -> str:
-        return datetime.fromisoformat(iso).replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).strftime("%d/%m %H:%M")
+        return _local(datetime.fromisoformat(iso))
 
     return {"on": True, "level": st["level"], "min": cfg.pace_min, "max": cfg.pace_max, "ref": st.get("ref"),
             "reason": st.get("reason", ""), "since": local(st["since"]),
-            "history": [{**h, "at": local(h["at"])} for h in st.get("history", [])]}
+            "history": [{**h, "at": local(h["at"])} for h in st.get("history", [])], **force_info}

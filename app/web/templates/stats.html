@@ -44,8 +44,15 @@
   {% else %}<p class="mut">Désactivé (GROWTH_MIX=false) : NEWS_PER_DAY / STORY_PER_DAY du .env s'appliquent.</p>{% endif %}
 
   <h4>Rythme de publication</h4>
+  {% if pace.forced %}<p class="ok"><b>Forcé à {{ pace.forced }} Shorts par jour jusqu'au {{ pace.forced_until }}</b>, sans frein automatique. Ensuite, le rythme auto reprend tout seul{% if pace.on %} ({{ pace.level }}/jour){% endif %}.</p>{% endif %}
+  <form method="post" action="/pace" style="margin:6px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <span>Forcer</span> <input type="number" min="1" max="50" name="level" value="{{ pace.forced or 16 }}" style="width:70px;min-width:0"> <span>Shorts/jour pendant</span>
+    <input type="number" min="1" max="30" step="0.5" name="days" value="3" style="width:70px;min-width:0"> <span>jours</span>
+    <button name="action" value="force">Forcer</button>
+    {% if pace.forced %}<button class="sec" name="action" value="auto">Reprendre le rythme auto</button>{% endif %}
+  </form>
   {% if pace.on %}
-  <p>Aujourd'hui : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues). Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
+  <p>{% if pace.forced %}Rythme auto (en pause pendant le forçage){% else %}Aujourd'hui{% endif %} : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues). Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
   <p class="mut">À ce rythme depuis le {{ pace.since }}{% if pace.ref %} · référence : {{ pace.ref|round|int }} vues à 24 h par clip GTA{% endif %}{% if pace.reason %} · dernier point : {{ pace.reason }}{% endif %}.</p>
   {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
   {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}

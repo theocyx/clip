@@ -180,3 +180,72 @@ def test_pages_show_pace(monkeypatch):
     assert stats.status_code == 200 and "Rythme de publication" in stats.text and "<b>14 Shorts</b>" in stats.text
     assert "12 → 14" in stats.text and "320 vues" in stats.text
     assert clips.status_code == 200 and "Au plus 14 Shorts par jour" in clips.text and "rythme auto" in clips.text
+
+
+def test_force_16_for_3_days_then_auto_resumes(monkeypatch):
+    cfg = _pace_on(monkeypatch)
+    monkeypatch.setattr(worker.gta6, "active", lambda: False)
+    monkeypatch.setattr(platforms, "daily_limit", lambda p: 10)  # limite de l'interface plus basse : le forçage prime
+    monkeypatch.setattr(cfg, "max_posts_per_day", 100)
+    monkeypatch.setattr(pace, "reference", lambda at=None: 300.0)
+    platforms._put(pace.KEY, json.dumps({"level": 8, "since": (now() - timedelta(days=3)).isoformat(), "ref": 594.0,
+                                         "reason": "vues en chute", "history": []}))
+    assert worker.post_limit("youtube") == 8  # rythme auto freiné
+
+    f = pace.force(16, days=3)
+    assert f["level"] == 16 and 71.9 < (f["until"] - now()).total_seconds() / 3600 < 72.1
+    assert pace.level() == 16 and worker.post_limit("youtube") == 16 and worker.daily_cap() == 16
+    assert pace.status()["forced"] == 16 and pace.status()["forced_until"]
+
+    # pendant le forçage : aucun frein, même si les vues s'effondrent
+    monkeypatch.setattr(pace, "views_at_age", lambda a, b: [5] * 12)
+    st = pace.update(now() + timedelta(hours=60))
+    assert pace.level() == 16 and not st.get("changed") and pace.state()["level"] == 8 and not sent
+    assert "forcé à 16" in st["reason"]
+
+    # forçage terminé : retour au rythme auto, au niveau d'avant, avec une notification
+    later = now() + timedelta(hours=73)
+    st = pace.update(later)
+    assert pace.forced(later) is None and pace.forced() is None  # forçage retiré à la fin
+    assert sent and "Fin du forçage" in sent[-1] and "8/jour" in sent[-1]
+    assert platforms._get(pace.FORCE_KEY) is None and pace.level() == 8
+    assert worker.post_limit("youtube") == 8
+    assert datetime_from(pace.state()["since"]) >= f["until"] - timedelta(minutes=1)  # ne juge que l'après-forçage
+
+    # arrêt à la main
+    pace.force(16, days=1)
+    assert pace.level() == 16
+    pace.unforce()
+    assert pace.level() == 8 and pace.forced() is None
+    pace.force(500, days=1)
+    assert pace.level() == pace.FORCE_MAX  # borné
+    pace.unforce()
+    platforms._put(pace.KEY, None)
+
+
+def datetime_from(iso):
+    from datetime import datetime
+    return datetime.fromisoformat(iso)
+
+
+def test_force_form_on_stats(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.web.main import app, auth
+
+    _pace_on(monkeypatch)
+    app.dependency_overrides[auth] = lambda: None
+    try:
+        client = TestClient(app)
+        r = client.post("/pace", data={"action": "force", "level": "16", "days": "3"}, follow_redirects=False)
+        assert r.status_code == 303 and pace.forced()["level"] == 16
+        page = client.get("/stats").text
+        assert "Forcé à 16 Shorts par jour jusqu'au" in page and "Reprendre le rythme auto" in page
+        assert "forcé jusqu'au" in client.get("/clips").text
+        client.post("/pace", data={"action": "auto"}, follow_redirects=False)
+        assert pace.forced() is None
+        assert client.post("/pace", data={"action": "x"}).status_code == 400
+    finally:
+        app.dependency_overrides.pop(auth, None)
+        pace.unforce()
+        platforms._put(pace.KEY, None)
