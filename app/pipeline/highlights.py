@@ -206,10 +206,30 @@ def find_moments(loudness: np.ndarray, segments: list[dict], *, count: int, targ
             continue
         i0, i1 = int(b), max(int(b) + 1, int(e))
         feats = {k: round(float(v[i0:i1].mean()), 3) if len(v[i0:i1]) else 0.0 for k, v in comps.items()}
+        for k in ("chat", "spike"):  # pic le plus fort du passage (une rafale de 5 s se perd dans la moyenne)
+            if k in comps and len(comps[k][i0:i1]):
+                feats[f"{k}_peak"] = round(float(comps[k][i0:i1].max()), 3)
         if i1 > i0 and len(scores[i0:i1]):
             feats["peak"] = float(i0 + int(np.argmax(_smooth(scores, 3)[i0:i1])))  # seconde la plus forte
         moments.append(Moment(b, e, sc, features=feats))
     return moments
+
+
+def signal_bonus(features: dict, chat_bonus: float, spike_bonus: float) -> float:
+    """Points ajoutés à la note de l'IA (sur 10) pour un signal objectif exceptionnel : rafale du chat ou pic de son
+    à plus de 3 écarts-types de l'habitude du live (plein bonus à 4, le maximum du signal)."""
+    strength = lambda k: min(1.0, max(0.0, float(features.get(k) or 0) - 3.0))  # noqa: E731
+    return round(chat_bonus * strength("chat_peak") + spike_bonus * strength("spike_peak"), 1)
+
+
+def signal_hint(features: dict) -> str:
+    """Ce que les signaux ont vu, dit à l'IA (qui ne lit que la transcription)."""
+    seen = []
+    if float(features.get("chat_peak") or 0) >= 3:
+        seen.append("le chat du live explose de réactions pendant ce passage")
+    if float(features.get("spike_peak") or 0) >= 3:
+        seen.append("le streamer crie ou éclate de rire pendant ce passage")
+    return " ; ".join(seen)
 
 
 def teaser(segments: list[dict], peak: float | None, begin: float, end: float,

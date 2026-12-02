@@ -128,6 +128,38 @@ def ollama_models(cfg: dict) -> list[str]:
         return []
 
 
+def ollama_exe() -> str:
+    """ollama.exe installé par l'installateur (winget), sinon celui du PATH ("" si introuvable)."""
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+    if os.environ.get("LOCALAPPDATA") and local.exists():
+        return str(local)
+    return shutil.which("ollama") or ""
+
+
+def start_ollama(cfg: dict, wait: float = 30) -> bool:
+    """Lance Ollama s'il ne répond pas (02/12 : tour rallumée sans Ollama, les moments étaient alors notés par
+    la petite IA du serveur). True si Ollama répond ensuite."""
+    if not cfg.get("llm_model") or ollama_models(cfg):
+        return bool(cfg.get("llm_model"))
+    exe = ollama_exe()
+    if not exe:
+        log.warning("Ollama introuvable : l'IA %s reste sur le serveur", cfg.get("llm_model"))
+        return False
+    log.info("Ollama ne répond pas : lancement de %s serve", exe)
+    try:
+        subprocess.Popen([exe, "serve"], env={**os.environ, "OLLAMA_VULKAN": "1"}, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    except OSError as e:
+        log.warning("Ollama non lancé : %s", e)
+        return False
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if ollama_models(cfg):
+            return True
+        time.sleep(2)
+    return False
+
+
 def capabilities(cfg: dict) -> dict:
     caps = {}
     if Path(cfg["whisper_cli"]).exists() and Path(cfg["whisper_model"]).exists() and shutil.which(cfg["ffmpeg"]):
@@ -435,7 +467,10 @@ class Tower:
 
     def refresh_caps(self) -> dict:
         if time.monotonic() - self.caps_at > 300 or not self.caps:
-            self.caps, self.caps_at = capabilities(self.cfg), time.monotonic()
+            self.caps = capabilities(self.cfg)
+            if self.cfg.get("llm_model") and "llm" not in self.caps and start_ollama(self.cfg):
+                self.caps = capabilities(self.cfg)  # Ollama relancé : la tour reprend les notes de l'IA
+            self.caps_at = time.monotonic()
         return self.caps
 
     def poll(self, kinds: list[str] | None = None) -> dict | None:

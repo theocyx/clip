@@ -280,12 +280,18 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         progress(20 + 80 * k / len(moments))
         text = highlights.text_between(segments, m.start, m.end)
         heur = (m.score - hmin) / (hmax - hmin) if hmax > hmin else 0.5
-        rated = llm.rate(text, ctx_title, which, guidance, recent, streamer=streamer) if use_llm else None
+        rated = llm.rate(text, ctx_title, which, guidance, recent, streamer=streamer,
+                         hint=highlights.signal_hint(m.features)) if use_llm else None
         if rated and rated[0] <= 0:
             log.info("L'IA y voit une pub / un passage sponsorisé : ignoré (%.0f-%.0f s)", m.start, m.end)
             m.score = -1.0
             continue
+        bonus = highlights.signal_bonus(m.features, s.chat_note_bonus, s.spike_note_bonus) if rated else 0.0
         if rated:
+            # rafale du chat / cris : points en plus sur la note de l'IA (seuils de montage et de publication)
+            raw = rated[0]
+            rated = (min(10.0, round(raw + bonus, 1)), *rated[1:])
+            m.features.update(llm_raw=raw, signal_bonus=bonus)
             mix = tun["llm_mix"]
             m.score = (1 - mix) * heur + mix * rated[0] / 10
             # « X » des exemples remplacé par le vrai nom, exemple recopié écarté (repli plus bas)

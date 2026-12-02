@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 
 import httpx
 
@@ -92,6 +93,30 @@ def parse(content: str) -> tuple[float, str, str, str, str] | None:
             clean("quote", 80))
 
 
+_rate_checked: dict[str, tuple[float, bool]] = {}
+
+
+def rate_model() -> str:
+    """Modèle du serveur pour noter / relire (OLLAMA_RATE_MODEL) s'il est déjà téléchargé, sinon "" (OLLAMA_MODEL).
+    Jamais de téléchargement ici : 5 Go au milieu d'une analyse bloqueraient le traitement des lives."""
+    s = get_settings()
+    name = s.ollama_rate_model
+    if not name or name == s.ollama_model or not s.ollama_url:
+        return ""
+    at, ok = _rate_checked.get(name, (0.0, False))
+    if name not in _rate_checked or time.monotonic() - at > 600:
+        try:
+            r = httpx.get(f"{s.ollama_url}/api/tags", timeout=5)
+            ok = any(m.get("name", "") in (name, name + ":latest") for m in r.json().get("models", []))
+        except Exception:
+            ok = False
+        if not ok:
+            log.warning("Modèle %s absent d'Ollama : notes faites par %s (ollama pull %s pour mieux noter)",
+                        name, s.ollama_model, name)
+        _rate_checked[name] = (time.monotonic(), ok)
+    return name if ok else ""
+
+
 def ensure_model(name: str) -> bool:
     """Télécharge un modèle Ollama s'il manque (ex. le modèle plus fort réservé aux scripts d'actu)."""
     s = get_settings()
@@ -131,10 +156,11 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
 
 
 def rate(text: str, video_title: str, which: str | None = None, guidance: str = "",
-         recent: list[str] | None = None, streamer: str = "") -> tuple[float, str, str, str, str] | None:
+         recent: list[str] | None = None, streamer: str = "", hint: str = "") -> tuple[float, str, str, str, str] | None:
     """guidance : leçons tirées des clips déjà publiés (voir app/learning.py), ajoutées au prompt.
 
-    recent : titres déjà utilisés, que l'IA ne doit pas reprendre. streamer : nom à citer dans le titre."""
+    recent : titres déjà utilisés, que l'IA ne doit pas reprendre. streamer : nom à citer dans le titre.
+    hint : ce que les signaux objectifs ont vu (rafale du chat, cris), donné à l'IA comme indice."""
     which = which or provider()
     avoid = ""
     if recent:
@@ -145,11 +171,13 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     name_hook = f"le nom {streamer}" if streamer else "« il » (nom du streamer inconnu)"
     prompt = PROMPT.format(video_title=video_title, text=text[:4000], recent=avoid, who=who,
                            name_rule=name_rule, name_hook=name_hook)
+    if hint:
+        prompt = prompt.replace("\n\nÉvalue son potentiel viral", f"\n\nIndice : {hint}\n\nÉvalue son potentiel viral", 1)
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
     try:
         if which == "ollama":
-            return parse(_ask_ollama(prompt))
+            return parse(_ask_ollama(prompt, model=rate_model()))
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
     return None
@@ -211,7 +239,7 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
     try:
-        m = re.search(r"\{.*\}", _ask_ollama(prompt) or "", re.S)
+        m = re.search(r"\{.*\}", _ask_ollama(prompt, model=rate_model()) or "", re.S)
         if not m:
             return None
         data = json.loads(m.group(0))
