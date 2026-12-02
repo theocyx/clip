@@ -22,6 +22,7 @@ def test_publication_order_and_limits(monkeypatch):
     monkeypatch.setitem(worker.PUBLISHERS, "tiktok", lambda clip, d, t: sent.append(clip.title) or "id")
     monkeypatch.setattr(worker.get_settings(), "min_minutes_between_posts", 0)
     monkeypatch.setattr(worker.get_settings(), "publish_hours", "")
+    monkeypatch.setattr(worker.get_settings(), "allow_parts", True)  # sinon les parties ne partent jamais (tri à l'envoi)
 
     for _ in range(4):
         worker.publish_once("tiktok")
