@@ -397,4 +397,57 @@ def test_monetization_forecast(monkeypatch):
                                                 "2026-11-27": {"subs": 970, "views": 1_050_000, "videos": 189}}))
     f = growth.forecast()
     assert f["shorts_ok"] and f["sub_eta"] == 4 and f["eta"] == 90 and f["date"]
+    assert f["route"] == "shorts" and f["shorts_path"] == 90 and f["long_path"] is None
+    _cleanup()
+
+
+def test_monetization_either_shorts_or_long_hours():
+    """1000 abonnés ET (10 M vues Shorts sur 90 j OU 4000 h) : la voie la plus proche, jamais une date en l'an 4024."""
+    _cleanup()
+    with db.session() as s:
+        v = _video(s, "fc:paths")
+        c = Clip(video_id=v.id, group="g", start=0, end=30, score=0.5, title="A", path=__file__)
+        s.add(c)
+        s.commit()
+        s.add(Post(clip_id=c.id, platform="youtube", status="published", remote_id="yt1",
+                   published_at=now() - timedelta(days=30)))
+        long = Post(clip_id=c.id, platform=growth.LONG, status="published", remote_id="L1",
+                    published_at=now() - timedelta(days=27))
+        s.add(long)
+        s.commit()
+        stat = PostStat(post_id=long.id, views=3, minutes=6.0)  # ~0,0 h par semaine
+        s.add(stat)
+        s.commit()
+        stat_id = stat.id
+    # cas de la capture : +0,4 abonné et ~5000 vues Shorts par jour, presque aucune heure de vidéo longue
+    platforms._put(growth.HIST_KEY, json.dumps({"2026-11-22": {"subs": 6, "views": 0, "videos": 150},
+                                                "2026-11-27": {"subs": 8, "views": 25_000, "videos": 189}}))
+    f = growth.forecast()
+    assert f["sub_eta"] == 2481 and f["sub_date"]
+    assert f["hours_eta"] is None and f["long_path"] is None  # des centaines de milliers de jours : pas atteignable
+    assert f["shorts_path"] is None and f["eta"] is None and f["date"] is None and not f["sub_blocks"]
+    # la voie vidéos longues suffit (Shorts trop faibles) : la date = la plus tardive entre abonnés et 4000 h
+    with db.session() as s:
+        s.get(PostStat, stat_id).minutes = 4000 * 60 / 365 * 27  # ~11 h par jour : 4000 h dans moins d'un an
+        s.commit()
+    platforms._put(growth.HIST_KEY, json.dumps({"2026-11-22": {"subs": 500, "views": 0, "videos": 150},
+                                                "2026-11-27": {"subs": 510, "views": 25_000, "videos": 189}}))
+    f = growth.forecast()
+    assert f["sub_eta"] == 246 and 330 <= f["hours_eta"] <= 345
+    assert f["route"] == "long" and f["eta"] == f["hours_eta"] == f["long_path"] and f["shorts_path"] is None
+    # abonnés plus lents que les heures : ce sont eux qui fixent la date
+    platforms._put(growth.HIST_KEY, json.dumps({"2026-11-22": {"subs": 6, "views": 0, "videos": 150},
+                                                "2026-11-27": {"subs": 16, "views": 25_000, "videos": 189}}))
+    f = growth.forecast()
+    assert f["route"] == "long" and f["eta"] == f["sub_eta"] == 493
+    # les deux voies possibles : la plus proche gagne (Shorts : 90 jours de 111 111 vues)
+    platforms._put(growth.HIST_KEY, json.dumps({"2026-11-22": {"subs": 990, "views": 0, "videos": 150},
+                                                "2026-11-27": {"subs": 995, "views": 600_000, "videos": 189}}))
+    f = growth.forecast()
+    assert f["shorts_ok"] and f["shorts_path"] == 90 and f["route"] == "shorts" and f["eta"] == 90
+    # abonnés à l'arrêt : pas de date, et c'est dit
+    platforms._put(growth.HIST_KEY, json.dumps({"2026-11-22": {"subs": 9, "views": 0, "videos": 150},
+                                                "2026-11-27": {"subs": 9, "views": 600_000, "videos": 189}}))
+    f = growth.forecast()
+    assert f["eta"] is None and f["sub_blocks"]
     _cleanup()
