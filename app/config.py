@@ -124,7 +124,7 @@ class Settings(BaseSettings):
     # Rythme auto (PACE) : le plafond de Shorts par jour monte tant que chaque Short garde ses vues (mesurées à 24 h),
     # redescend si elles baissent, et revient au plancher si elles s'effondrent (signe de spam pour YouTube)
     pace: bool = True
-    pace_start: int = 12  # plafond de départ (10 avant, les vues tiennent : 46 à 929 par Short fin novembre)
+    pace_start: int = 8  # départ : 8 Shorts de qualité par jour ; monte à 10, 12… seulement si assez de clips passent le seuil (plafond atteint la veille) et que les vues tiennent
     pace_min: int = 8
     pace_max: int = 16
     pace_step: int = 2
