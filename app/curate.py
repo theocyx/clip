@@ -175,7 +175,9 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
     if not res:
         return None
     note, title, question = res
-    out = {**info, "polished": True, "polish_score": note, "title_before": base}
+    bonus = float(info.get("signal_bonus") or 0)  # même bonus qu'à la 1re note (rafale du chat, cris)
+    out = {**info, "polished": True, "polish_score": min(10.0, round(note + bonus, 1)), "polish_raw": note,
+           "title_before": base}
     title = engage.tidy_title(title)
     citation = (info.get("exp") or {}).get("title") == "citation"  # essai du style de titre : on le garde tel quel
     if title and not citation and not engage.too_close(title, "", recent) and not engage.bad_title(title) \

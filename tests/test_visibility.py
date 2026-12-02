@@ -123,6 +123,6 @@ def test_style_defaults():
 def test_rate_prompt_names_streamer(monkeypatch):
     from app.pipeline import llm
     seen = {}
-    monkeypatch.setattr(llm, "_ask_ollama", lambda p: seen.setdefault("p", p) and '{"score": 8, "title": "t", "hook": "h"}')
+    monkeypatch.setattr(llm, "_ask_ollama", lambda p, **k: seen.setdefault("p", p) and '{"score": 8, "title": "t", "hook": "h"}')
     llm.rate("bla", "GTA 6", "ollama", streamer="Squeezie")
     assert "streamer : Squeezie" in seen["p"] and "7 à 10 mots" in seen["p"]
