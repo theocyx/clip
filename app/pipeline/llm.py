@@ -21,8 +21,10 @@ Voici la transcription d'un extrait d'un live (sujet du live : « {video_title} 
 \"\"\"{text}\"\"\"
 
 Évalue son potentiel viral (drôle, surprenant, émouvant, instructif, autonome et compréhensible sans contexte).
-Note de 1 à 10 AVEC UNE DÉCIMALE (ex. 6.4, 7.2, 7.9, 8.6) : sers-toi des décimales pour départager les extraits,
-deux extraits n'ont presque jamais la même note. Sois exigeant : la plupart des extraits valent 3 à 6. 7 et plus seulement si un inconnu qui ne connaît pas
+Note de 1 à 10 AVEC UNE DÉCIMALE, à choisir pour CET extrait (il n'y a aucune note par défaut) : 1 à 2 sans
+intérêt, 3 à 4 bavardage ou moment plat, 5 à 6 correct mais oubliable, 7 bon, 8 très bon (on a envie de le
+partager), 9 à 10 exceptionnel. La décimale dit où il se place dans sa tranche (bas, milieu ou haut) : deux
+extraits n'ont presque jamais la même note. Sois exigeant : la plupart des extraits valent 3 à 6. 7 et plus seulement si un inconnu qui ne connaît pas
 le streamer regarderait jusqu'au bout et le partagerait. Bavardage, lecture du chat, attente, menu, chargement :
 3 au maximum. Notre chaîne parle de GTA : un extrait qui ne parle pas du jeu (ou du RP) vaut 4 au maximum.
 Si l'extrait est une publicité, un passage sponsorisé, un placement de produit, un partenariat, un code promo,
@@ -187,7 +189,7 @@ Transcription : \"\"\"{text}\"\"\"
 Titre actuel : « {title} »
 Accroche affichée en haut de la vidéo : « {hook} »
 
-1. Note de 1 à 10, avec une décimale (ex. 6.8, 7.3), sa chance de faire beaucoup de vues auprès d'inconnus
+1. Note de 1 à 10, avec une décimale choisie pour CET extrait (aucune note par défaut), sa chance de faire beaucoup de vues auprès d'inconnus
    (7+ seulement si on le regarde jusqu'au bout et qu'on a envie de le partager ou de commenter).
 2. Améliore le titre : 30 à 60 caractères, ce qui se passe vraiment, à l'oral comme un pote qui raconte
    (le streamer + ce qu'il fait ou sa réaction + « GTA 6 »), curiosité sans dévoiler la fin, sans hashtag, sans « live » ni « stream », sans guillemets, jamais vulgaire

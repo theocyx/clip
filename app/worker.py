@@ -798,14 +798,25 @@ def next_post(s, platform: str) -> Post | None:
     sauf s'il montre le même streamer que les derniers Shorts et qu'un clip presque aussi bon (DIVERSE_MIN_RATIO)
     d'un autre streamer attend : une chaîne qui enchaîne le même streamer paraît répétitive."""
     cfg = get_settings()
+    rows = _queue_rows(s, platform)
+    infos = {i.clip_id: i.data for i in s.exec(select(ClipInfo).where(
+        col(ClipInfo.clip_id).in_([r[1].id for r in rows])))} if rows else {}
+    keywords = {x.id: x.keywords or "" for x in s.exec(select(Source))} if rows else {}
     ok = []
-    for post, clip, video, tr, value in _queue_rows(s, platform):
+    for post, clip, video, tr, value in rows:
         if clip.part > 1:
             prev = s.exec(select(Post).join(Clip, Clip.id == Post.clip_id).where(
                 Clip.group == clip.group, Clip.part == clip.part - 1, Post.platform == platform)).first()
             if prev and prev.status not in ("published", "manual"):
                 continue
             return post  # la suite d'un clip passe avant tout
+        try:
+            info = json.loads(infos[clip.id]) if clip.id in infos else {}
+        except ValueError:
+            info = {}
+        # note sous le minimum ou pas encore relu par l'IA : attend le prochain tri (qui le relit ou le retire)
+        if curate.publish_block(post, clip, video, info, keywords.get(video.source_id, "")):
+            continue
         ok.append((post, video, tr, value))
     if not ok:
         return None

@@ -114,6 +114,24 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
     return ""
 
 
+POLISH_TRIES = 3  # relectures IA ratées (pas de réponse lisible) avant de laisser partir le clip sur sa 1re note
+
+
+def publish_block(post: Post, clip: Clip, video: Video, info: dict, keywords: str = "") -> str:
+    """Dernier contrôle juste avant l'envoi ("" = il peut partir). Le tri tourne toutes les 10 min mais l'envoi
+    toutes les minutes : un clip monté entre deux tris partait sans que sa note soit vérifiée (01-02/12 : 4 Shorts
+    notés 7,1 à 7,5 publiés moins d'une minute après leur montage, sans 2e relecture, minimum 8)."""
+    if post.error == FORCED:
+        return ""  # relancé à la main : ton choix prime
+    cfg = get_settings()
+    why = reason(clip, video, info, keywords, None, cfg.publish_min_llm)
+    if why:
+        return why
+    if cfg.polish and info.get("kind") != "news" and not info.get("polished"):
+        return "En attente de la relecture par l'IA"
+    return ""
+
+
 def news_reason(clip: Clip, info: dict) -> str:
     """Une vidéo d'actu part si son sujet a été bien noté et qu'elle est encore d'actualité (24 h max)."""
     cfg = get_settings()
@@ -202,12 +220,24 @@ def run() -> dict:
                 info = {}
             forced = post.error == FORCED
             kw = keywords.get(video.source_id, "")
-            if not forced and clip.id not in done_titles and reason(clip, video, info, kw, bar, floor) == "" \
-                    and polish_left > 0 and not info.get("polished"):
+            # relu dès qu'il peut partir, réserve comprise : rien ne part sans la 2e note (voir publish_block)
+            can_go = reason(clip, video, info, kw, bar, floor) == "" or (
+                cfg.reserve and reason(clip, video, info, kw, None, cfg.publish_min_llm) == "")
+            if not forced and clip.id not in done_titles and can_go and polish_left > 0 \
+                    and not info.get("polished"):
                 polish_left -= 1
                 better = polish(clip, info, recent, guidance)
                 if better is None:
                     polish_left = 0  # IA indisponible : on n'insiste pas ce tour-ci
+                    tries = int(info.get("polish_tries") or 0) + 1
+                    info = {**info, "polish_tries": tries}
+                    if tries >= POLISH_TRIES:  # l'IA n'arrive pas à le relire : il part sur sa 1re note
+                        info["polished"] = True
+                        log.warning("Relecture IA impossible après %d essais : « %s » garde sa 1re note",
+                                    tries, clip.title)
+                    s.merge(ClipInfo(clip_id=clip.id, data=json.dumps(info, ensure_ascii=False)))
+                    s.commit()
+                    clip = s.get(Clip, clip.id)
                 else:
                     info = better
                     s.merge(ClipInfo(clip_id=clip.id, data=json.dumps(info, ensure_ascii=False)))
