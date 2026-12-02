@@ -196,6 +196,7 @@ def test_weekly_video_full_show(monkeypatch, tmp_path):
     ids = _shorts(tmp_path, [("Ana", 50, {"thumb_frame0": True}), ("Bob", 500, {"teaser": True}),
                              ("Cid", 200, {}), ("Ana", 10, {})], seconds=3)
     at = datetime(2026, 12, 2, 16, 0, tzinfo=PARIS)
+    monkeypatch.setattr(compil, "now", lambda: datetime(2026, 12, 2, 15, 0))  # montée avant 18 h, quel que soit le jour
     vid = compil.make("clip", at)
     assert vid
     with db.session() as s:

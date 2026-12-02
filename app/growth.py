@@ -27,6 +27,7 @@ LONG = "youtube_long"  # plateforme des vidéos longues (compilations) : à part
 HIST_KEY, CHANNEL_KEY, MIX_KEY = "channel_hist", "yt_channel", "growth_mix"
 KINDS = {"clip": "Clips GTA", "news": "Actus", "story": "Histoires", "compil": "Compilations"}
 SUB_GOAL, HOURS_GOAL, SHORTS_GOAL = 1000, 4000, 10_000_000
+HORIZON_DAYS = 3650  # au-delà de 10 ans au rythme actuel : « pas atteignable » plutôt qu'une date en l'an 4024
 WEAK_BOOST = 0.75  # format nettement sous les autres : ses Shorts ne partent qu'après (sauf essai)
 
 
@@ -391,20 +392,33 @@ def forecast(p: dict | None = None) -> dict:
         int((SUB_GOAL - subs) / sub_rate) + 1 if subs is not None and sub_rate and sub_rate > 0 else None)
     shorts_need = SHORTS_GOAL / 90
     shorts_ok = bool(views_day and views_day >= shorts_need)
+    shorts_eta = 0 if p.get("shorts_views", 0) >= SHORTS_GOAL else (90 if shorts_ok else None)
     hours_eta = 0 if p.get("hours", 0) >= HOURS_GOAL else (
         int((HOURS_GOAL - p.get("hours", 0)) / hours_day) + 1 if hours_day > 0 else None)
-    path = [x for x in ((90 if shorts_ok else None), hours_eta) if x is not None]
-    path_eta = min(path) if path else None
-    eta = max(sub_eta, path_eta) if sub_eta is not None and path_eta is not None else None
+    if hours_eta is not None and hours_eta > HORIZON_DAYS:
+        hours_eta = None
+    # Règle YouTube : 1000 abonnés ET (10 M vues Shorts sur 90 jours OU 4000 h de vidéos longues sur 12 mois)
+    sub_ok = sub_eta if sub_eta is not None and sub_eta <= HORIZON_DAYS else None
+    shorts_path = max(sub_ok, shorts_eta) if sub_ok is not None and shorts_eta is not None else None
+    long_path = max(sub_ok, hours_eta) if sub_ok is not None and hours_eta is not None else None
+    paths = {k: v for k, v in (("shorts", shorts_path), ("long", long_path)) if v is not None}
+    route = min(paths, key=paths.get) if paths else None
+    eta = paths[route] if route else None
     today = datetime.now(ZoneInfo(cfg.timezone)).date()
+
+    def day(n: int | None) -> str | None:
+        return (today + timedelta(days=n)).strftime("%d/%m/%Y") if n is not None else None
+
     month_now = ((views_day or 0) * 30 / 1000 * cfg.rpm_shorts) + long_views_day * 30 / 1000 * cfg.rpm_long
     month_goal = SHORTS_GOAL / 3 / 1000 * cfg.rpm_shorts  # au seuil : 10 M vues Shorts sur 90 jours
     return {"sub_rate": sub_rate, "sub_eta": sub_eta,
-            "sub_date": (today + timedelta(days=sub_eta)).strftime("%d/%m/%Y") if sub_eta is not None else None,
+            "sub_date": day(sub_eta),
             "views_day": views_day, "views_90": (views_day or 0) * 90, "shorts_need": shorts_need,
             "shorts_factor": (shorts_need / views_day) if views_day else None, "shorts_ok": shorts_ok,
             "hours_week": hours_day * 7, "hours_eta": hours_eta,
-            "eta": eta, "date": (today + timedelta(days=eta)).strftime("%d/%m/%Y") if eta is not None else None,
+            "shorts_path": shorts_path, "shorts_path_date": day(shorts_path), "long_path": long_path,
+            "long_path_date": day(long_path), "route": route, "sub_blocks": sub_ok is None,
+            "eta": eta, "date": day(eta),
             "month_now": month_now, "month_goal": month_goal, "rpm_shorts": cfg.rpm_shorts, "rpm_long": cfg.rpm_long}
 
 
