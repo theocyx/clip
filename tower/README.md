@@ -36,6 +36,11 @@ graphique utilisée.
 La tour démarre ensuite toute seule à chaque ouverture de session, en fond, sans fenêtre. L'état est affiché sur le
 tableau de bord du site (🎮 Tour gaming).
 
+L'IA (Ollama) ne démarre pas toute seule : ouvre Ollama à la main quand tu veux que la tour réponde aux questions
+de l'IA (qwen2.5:14b) ; sinon c'est l'IA du serveur (7b) qui s'en charge. Pour qu'elle démarre avec Windows et soit
+relancée par la tour : option `-OllamaAutostart` de l'installation (ou `"ollama_autostart": true` dans
+`%LOCALAPPDATA%\ClipTower\config.json`).
+
 ## « Une fois par jour »
 
 Pour que la tour se réveille chaque nuit, fasse les calculs en attente puis se rendorme :

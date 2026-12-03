@@ -48,6 +48,9 @@ DEFAULTS = {
     "threads": 4,
     "ollama_url": "http://localhost:11434",
     "llm_model": "qwen2.5:14b",
+    # false (défaut, 03/12) : la tour ne lance jamais Ollama elle-même ; si tu l'ouvres à la main, elle s'en sert,
+    # sinon les questions à l'IA restent sur le serveur. true : relance Ollama s'il ne répond pas.
+    "ollama_autostart": False,
     "poll_seconds": 3,
     "chunk_seconds": 600,
     # montage : "libx264" (meilleure image, processeur) ou "h264_amf" (carte graphique AMD, plus rapide)
@@ -468,7 +471,8 @@ class Tower:
     def refresh_caps(self) -> dict:
         if time.monotonic() - self.caps_at > 300 or not self.caps:
             self.caps = capabilities(self.cfg)
-            if self.cfg.get("llm_model") and "llm" not in self.caps and start_ollama(self.cfg):
+            if (self.cfg.get("ollama_autostart") and self.cfg.get("llm_model") and "llm" not in self.caps
+                    and start_ollama(self.cfg)):
                 self.caps = capabilities(self.cfg)  # Ollama relancé : la tour reprend les notes de l'IA
             self.caps_at = time.monotonic()
         return self.caps

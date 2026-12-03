@@ -189,14 +189,6 @@ def worker_problems(threads=()) -> dict[str, str]:
     if cfg.ollama_url and _down("ollama", not ping(cfg.ollama_url.rstrip("/") + "/api/version")):
         out["ollama"] = "🤖 L'IA locale (Ollama) ne répond plus : les titres et le choix des moments sont moins bons."
     try:
-        from . import gpu
-        tower = gpu.status() if cfg.gpu_llm else {}
-    except Exception:
-        tower = {}
-    if _down("tower_llm", bool(tower.get("online")) and not (tower.get("caps") or {}).get("llm")):
-        out["tower_llm"] = ("🖥️ La tour gaming est allumée mais sans son IA (Ollama arrêté ou modèle absent) : "
-                            "les moments sont notés par le serveur, moins bien. Sur la tour : lance Ollama.")
-    try:
         from .publish import youtube
         yt_err = youtube.auth_error()
     except Exception:
