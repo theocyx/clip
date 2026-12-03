@@ -48,9 +48,6 @@ DEFAULTS = {
     "threads": 4,
     "ollama_url": "http://localhost:11434",
     "llm_model": "qwen2.5:14b",
-    # false (défaut, 03/12) : la tour ne lance jamais Ollama elle-même ; si tu l'ouvres à la main, elle s'en sert,
-    # sinon les questions à l'IA restent sur le serveur. true : relance Ollama s'il ne répond pas.
-    "ollama_autostart": False,
     "poll_seconds": 3,
     "chunk_seconds": 600,
     # montage : "libx264" (meilleure image, processeur) ou "h264_amf" (carte graphique AMD, plus rapide)
@@ -161,6 +158,30 @@ def start_ollama(cfg: dict, wait: float = 30) -> bool:
             return True
         time.sleep(2)
     return False
+
+
+OLLAMA_PROCS = ("ollama app.exe", "ollama.exe", "llama-server.exe")
+
+
+def stop_ollama() -> bool:
+    """Arrête Ollama et ses moteurs (llama-server…) : IA de la tour désactivée dans l'interface du serveur.
+    True si quelque chose tournait."""
+    if os.name != "nt":
+        return False
+    try:
+        r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace",
+                           timeout=30, creationflags=_NO_WINDOW)
+        running = {line.split(",")[0].strip('"').lower() for line in (r.stdout or "").splitlines() if line}
+        found = [p for p in OLLAMA_PROCS if p in running]
+        if not found:
+            return False
+        args = ["taskkill", "/F", "/T"]
+        for p in found:
+            args += ["/IM", p]
+        subprocess.run(args, capture_output=True, timeout=30, creationflags=_NO_WINDOW)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def capabilities(cfg: dict) -> dict:
@@ -466,21 +487,35 @@ class Tower:
     def __init__(self, cfg: dict):
         self.cfg, self.srv = cfg, Server(cfg)
         self.caps, self.caps_at = {}, 0.0
+        # IA de la tour autorisée ? Réglé par l'utilisateur dans l'interface du serveur (oui/non), non par défaut :
+        # sur non, Ollama (et llama-server) est arrêté et jamais relancé ; sur oui, la tour le lance s'il dort.
+        self.llm_on, self.stop_at = None, float("-inf")  # None : pas encore de réponse du serveur
         self.stopped = False  # pour les tests
 
     def refresh_caps(self) -> dict:
+        if self.llm_on is False and time.monotonic() - self.stop_at > 60:
+            self.stop_at = time.monotonic()
+            if stop_ollama():
+                log.info("IA de la tour désactivée dans l'interface : Ollama arrêté")
+                self.caps = {}
         if time.monotonic() - self.caps_at > 300 or not self.caps:
             self.caps = capabilities(self.cfg)
-            if (self.cfg.get("ollama_autostart") and self.cfg.get("llm_model") and "llm" not in self.caps
-                    and start_ollama(self.cfg)):
-                self.caps = capabilities(self.cfg)  # Ollama relancé : la tour reprend les notes de l'IA
+            if self.llm_on and self.cfg.get("llm_model") and "llm" not in self.caps and start_ollama(self.cfg):
+                self.caps = capabilities(self.cfg)  # Ollama lancé : la tour reprend les notes de l'IA
             self.caps_at = time.monotonic()
+        if not self.llm_on:
+            self.caps.pop("llm", None)
         return self.caps
 
     def poll(self, kinds: list[str] | None = None) -> dict | None:
         caps = self.refresh_caps()
         kinds = [k for k in (kinds or ["llm", "render", "transcribe"]) if k in caps]
-        return self.srv.post("/poll", {"caps": caps, "kinds": kinds}).get("job")
+        reply = self.srv.post("/poll", {"caps": caps, "kinds": kinds})
+        llm_on = bool(reply.get("llm"))
+        if llm_on != self.llm_on:
+            log.info("IA de la tour %s dans l'interface", "activée" if llm_on else "désactivée")
+            self.llm_on, self.caps, self.stop_at = llm_on, {}, float("-inf")
+        return reply.get("job")
 
     def heartbeat(self, jid: int, done: "threading.Event") -> None:
         """Signe de vie toutes les 15 s pendant un calcul (sinon le serveur croit la tour partie)."""
@@ -517,7 +552,7 @@ class Tower:
 
     def _fail(self, jid: int, kind: str, e: Exception) -> None:
         log.exception("Calcul %d (%s) échoué", jid, kind)
-        self.caps_at = 0.0  # revérifie ce qui marche encore (Ollama arrêté…)
+        self.caps_at = float("-inf")  # revérifie ce qui marche encore (Ollama arrêté…)
         try:
             self.srv.post(f"/jobs/{jid}/done", {"error": f"{type(e).__name__}: {e}"[:900]})
         except Exception:

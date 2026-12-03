@@ -86,6 +86,14 @@ def make_wav(path, seconds):
     return path
 
 
+@pytest.fixture(autouse=True)
+def _tower_llm_on():
+    """Ces tests font répondre l'IA de la tour : l'utilisateur l'a activée dans l'interface (non par défaut)."""
+    gpu.set_llm_enabled(True)
+    yield
+    gpu.set_llm_enabled(False)
+
+
 @pytest.fixture
 def setup(monkeypatch, tmp_path):
     cfg = get_settings()
@@ -123,7 +131,7 @@ def start_tower(tcfg):
         if gpu.can("transcribe") and gpu.can("llm"):
             return t
         time.sleep(0.1)
-    raise AssertionError("la tour ne s'est pas annoncée")
+    raise AssertionError(f"la tour ne s'est pas annoncée")
 
 
 def test_tower_transcribes_and_answers_ai(setup, tmp_path):
@@ -161,7 +169,7 @@ def test_api_requires_token(setup):
     assert c.post("/api/gpu/poll", json={}).status_code == 401
     assert c.post("/api/gpu/poll", json={}, headers={"Authorization": "Bearer faux"}).status_code == 401
     r = c.post("/api/gpu/poll", json={"name": "x", "caps": {}}, headers={"Authorization": "Bearer secret-test"})
-    assert r.status_code == 200 and r.json() == {"job": None}
+    assert r.status_code == 200 and r.json() == {"job": None, "llm": True}
 
 
 def test_api_off_without_token(monkeypatch):
@@ -434,3 +442,43 @@ def test_pretranscribe_only_uses_the_tower(monkeypatch, tmp_path):
     assert transcribe.transcribe(wav, tmp_path / "transcript.json", tower_only=True) is None
     assert not called and not (tmp_path / "transcript.json").exists()
     assert transcribe.lock(tmp_path / "transcript.json") is transcribe.lock(tmp_path / "transcript.json")
+
+
+def test_tower_ai_off_by_default_and_from_the_dashboard(monkeypatch):
+    """Sur « non » (défaut) : aucune question à l'IA de la tour, et elle arrête Ollama sans jamais le relancer."""
+    monkeypatch.setattr(get_settings(), "gpu_token", "t")
+    monkeypatch.setattr(get_settings(), "gpu_offline_after", 10)
+    gpu.set_llm_enabled(False)
+    _fake_presence({"llm": "qwen2.5:14b", "transcribe": "large-v3"})
+    assert not gpu.can("llm") and gpu.can("transcribe")
+    from app import db
+    with db.session() as s:
+        job = GpuJob(kind="llm", status="queued", payload="{}")
+        s.add(job)
+        s.commit()
+        jid = job.id
+    assert gpu.claim("T", ["llm"]) is None
+    with db.session() as s:
+        s.delete(s.get(GpuJob, jid))
+        s.commit()
+    from app.web.main import app
+    TestClient(app).post("/tower/llm", data={"on": "1"}, follow_redirects=False)
+    assert gpu.llm_enabled() and gpu.can("llm")
+    TestClient(app).post("/tower/llm", data={"on": "0"}, follow_redirects=False)
+    assert not gpu.llm_enabled()
+
+    calls = {"stop": 0, "start": 0}
+    monkeypatch.setattr(tower, "capabilities", lambda c: {"transcribe": "large-v3", "llm": "qwen2.5:14b"})
+    monkeypatch.setattr(tower, "stop_ollama", lambda: calls.__setitem__("stop", calls["stop"] + 1) or True)
+    monkeypatch.setattr(tower, "start_ollama", lambda c, **k: calls.__setitem__("start", calls["start"] + 1) or True)
+    t = tower.Tower(dict(tower.DEFAULTS, server="https://s", token="t"))
+    sent = []
+    monkeypatch.setattr(t.srv, "post", lambda path, body: sent.append(body) or {"job": None, "llm": False})
+    t.poll()
+    assert calls["stop"] == 0  # pas encore la réponse du serveur : rien d'arrêté au démarrage
+    t.poll()
+    assert "llm" not in sent[-1]["caps"] and calls == {"stop": 1, "start": 0}  # Ollama ouvert à la main : arrêté
+    monkeypatch.setattr(t.srv, "post", lambda path, body: sent.append(body) or {"job": None, "llm": True})
+    t.poll()  # activé dans l'interface
+    t.poll()
+    assert sent[-1]["caps"].get("llm") == "qwen2.5:14b" and calls["stop"] == 1

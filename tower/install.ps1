@@ -10,16 +10,15 @@
 #   irm https://<ton-serveur>/tower/install.ps1 | iex
 # ou, depuis le dossier tower du dépôt :
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Server https://<ton-serveur> -Token <GPU_TOKEN>
-# Options : -WakeAt 04:00 (réveille le PC chaque nuit pour les calculs), -LlmModel qwen2.5:14b, -CpuWhisper,
-#   -OllamaAutostart (l'IA Ollama démarre avec Windows et la tour la relance ; par défaut elle ne démarre jamais seule)
+# Options : -WakeAt 04:00 (réveille le PC chaque nuit pour les calculs), -LlmModel qwen2.5:14b, -CpuWhisper
+# L'IA (Ollama) de la tour s'active/se désactive dans l'interface du serveur (tableau de bord), désactivée par défaut.
 param(
     [string]$Server = "__CLIP_SERVER__",
     [string]$Token = "",
     [string]$LlmModel = "qwen2.5:14b",
     [string]$WhisperModel = "ggml-large-v3-q5_0.bin",
     [string]$WakeAt = "",
-    [switch]$CpuWhisper,
-    [switch]$OllamaAutostart
+    [switch]$CpuWhisper
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"  # Invoke-WebRequest est 10 fois plus lent avec la barre de progression
@@ -213,14 +212,10 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 & $ollamaExe pull $LlmModel
 if ($LASTEXITCODE -ne 0) { Warn "Modèle $LlmModel non téléchargé : relance « ollama pull $LlmModel » plus tard." }
-# Démarrage d'Ollama avec Windows (raccourci posé par son installateur) : retiré sauf -OllamaAutostart
-$ollamaLnk = Join-Path ([Environment]::GetFolderPath("Startup")) "Ollama.lnk"
-if ($OllamaAutostart) {
-    Ok "IA Ollama : démarre avec Windows"
-} else {
-    Remove-Item $ollamaLnk -Force -ErrorAction SilentlyContinue
-    Ok "IA Ollama : ne démarre pas toute seule (ouvre Ollama à la main pour que la tour s'en serve)"
-}
+# Ollama ne démarre jamais avec Windows : la tour le lance seulement si l'IA est activée dans l'interface du serveur
+Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "Ollama.lnk") -Force -ErrorAction SilentlyContinue
+Get-Process -Name "ollama*", "llama-server*" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Ok "IA Ollama : arrêtée, la tour la lance seulement si tu l'actives sur le tableau de bord"
 
 # ---------- 4. Programme de la tour + démarrage automatique ----------
 Step "Programme de la tour"
@@ -236,7 +231,7 @@ $config = [ordered]@{
     server = $Server; token = $Token; name = $env:COMPUTERNAME
     whisper_cli = $cli; whisper_model = (Join-Path $Models $WhisperModel)
     vad_model = (Join-Path $Models "ggml-silero-v5.1.2.bin"); ffmpeg = $ffmpeg; threads = $threads
-    ollama_url = "http://localhost:11434"; llm_model = $LlmModel; ollama_autostart = [bool]$OllamaAutostart
+    ollama_url = "http://localhost:11434"; llm_model = $LlmModel
 }
 [IO.File]::WriteAllText((Join-Path $Dir "config.json"), ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 Ok "Configuration : $Dir\config.json"

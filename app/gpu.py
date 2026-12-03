@@ -24,7 +24,7 @@ from sqlmodel import col, select
 
 from . import db
 from .config import get_settings
-from .models import GpuJob, Video, now
+from .models import GpuJob, Setting, Video, now
 
 log = logging.getLogger(__name__)
 KINDS = ("llm", "render", "transcribe")  # ordre de priorité : IA, puis montage, puis transcription
@@ -39,6 +39,24 @@ def _presence_file() -> Path:
 
 def enabled() -> bool:
     return bool(get_settings().gpu_token)
+
+
+LLM_KEY = "tower_llm"  # IA (Ollama) de la tour : oui/non, réglé dans l'interface, non par défaut (03/12)
+
+
+def llm_enabled() -> bool:
+    """L'utilisateur autorise l'IA de la tour. Sur non, la tour arrête Ollama et ne le relance jamais."""
+    with db.session() as s:
+        row = s.get(Setting, LLM_KEY)
+    return bool(row and row.value == "1")
+
+
+def set_llm_enabled(on: bool) -> None:
+    with db.session() as s:
+        row = s.get(Setting, LLM_KEY) or Setting(key=LLM_KEY)
+        row.value, row.updated_at = ("1" if on else "0"), now()
+        s.add(row)
+        s.commit()
 
 
 def hello(name: str, caps: dict | None = None) -> None:
@@ -68,6 +86,8 @@ def online() -> bool:
 
 def can(kind: str) -> bool:
     """Tour allumée et capable de ce calcul (elle annonce ce qu'elle sait faire)."""
+    if kind == "llm" and not llm_enabled():
+        return False
     st = status()
     return st["online"] and bool(st.get("caps", {}).get(kind))
 
@@ -98,7 +118,7 @@ def pending(kind: str = "llm") -> int:
 
 def claim(name: str, kinds: list[str] | None = None) -> GpuJob | None:
     """Donne à la tour le prochain calcul en attente (les questions à l'IA d'abord)."""
-    kinds = [k for k in KINDS if k in (kinds or KINDS)]
+    kinds = [k for k in KINDS if k in (kinds or KINDS) and (k != "llm" or llm_enabled())]
     with db.session() as s:
         for kind in kinds:
             for job in s.exec(select(GpuJob).where(GpuJob.kind == kind, GpuJob.status == "queued")
@@ -509,7 +529,7 @@ def summary() -> dict:
         recent = s.exec(select(GpuJob).where(GpuJob.created_at > now() - timedelta(hours=24))).all()
     caps = st.get("caps", {}) or {}
     seen = st.get("seen")
-    return {"enabled": enabled(), "online": st["online"], "name": st.get("name", ""),
+    return {"enabled": enabled(), "llm_on": llm_enabled(), "online": st["online"], "name": st.get("name", ""),
             "seen": datetime.fromtimestamp(seen, timezone.utc).replace(tzinfo=None) if seen else None,
             "whisper": caps.get("transcribe") or "", "llm": caps.get("llm") or "", "render": caps.get("render") or "",
             "rendered_24h": sum(j.status == "done" and j.kind == "render" for j in recent),
