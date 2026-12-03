@@ -327,6 +327,18 @@ def clean_question(q: str) -> str:
     return q if q.endswith(("?", "!", "…")) else q + " ?"
 
 
+def opening_question(hook: str, question: str) -> str:
+    """Texte de l'accroche « question » (2 premières secondes) : l'accroche si elle est déjà une question,
+    sinon la question courte du moment. "" si aucune ne convient (l'ouverture reste le texte choc)."""
+    from .hook import strip_emojis
+
+    h = re.sub(r"\s{2,}", " ", strip_emojis(hook or "")).strip(" \"'")
+    if h.endswith("?") and 3 <= len(h.split()) <= 12:
+        return h
+    q = clean_question(question)
+    return q if q.endswith("?") and len(q.split()) <= 9 else ""
+
+
 def end_card(question: str, part: int = 1, part_count: int = 1) -> str:
     """Texte affiché à la fin : la suite pour les parties, sinon la question qui pousse à commenter."""
     if part < part_count:

@@ -27,7 +27,9 @@ KINDS = {"clip": "Clips", "news": "Actus", "story": "Histoires"}
 PACE = {"posee": 0.94, "normale": 1.0, "rapide": 1.07}  # multiplicateur du débit de la voix
 LABELS = {"on": "avec", "off": "sans", "posee": "posée", "normale": "normale", "rapide": "rapide",
           "abonne": "« Abonne-toi »", "partage": "« Envoie ça à un pote »",
-          "action": "« Streamer fait X »", "citation": "« citation » du streamer"}
+          "action": "« Streamer fait X »", "citation": "« citation » du streamer",
+          "titre": "texte choc", "pic": "début sur le pic", "zoom": "zoom d'entrée", "question": "question à l'écran"}
+OPENINGS = ["titre", "pic", "zoom", "question"]  # accroches des 2 premières secondes (essai « opening »)
 ALIASES = {("cta", "on"): "abonne"}  # anciennes valeurs enregistrées (PR #57 : « cta » = on/off)
 MARGIN = 0.05  # écart de performance (0-1) nécessaire pour détrôner la version par défaut
 
@@ -56,6 +58,11 @@ def factors(kind: str) -> dict[str, dict]:
             "title": {"label": "Style du titre", "variants": ["action", "citation"],
                       "default": s.clip_title_style if s.clip_title_style in ("action", "citation") else "action",
                       "ab": s.title_test_share},
+            # accroche des 2 premières secondes : jugée sur la rétention (on reste ou on swipe) et les vues ;
+            # varie à chaque clip tant qu'une ouverture manque de mesures, puis la meilleure est favorisée
+            "opening": {"label": "Accroche des 2 premières secondes", "variants": list(OPENINGS),
+                        "default": s.opening_default if s.opening_default in OPENINGS else "titre",
+                        "metric": "hook", "bandit": True},
         }
     if (s.news_tts or "").lower() != "edge":  # voix Piper locale : une seule voix, seul le débit varie
         return {"pace": {"label": "Débit de la voix", "variants": list(PACE), "default": "normale"}}
@@ -108,6 +115,14 @@ def results(kind: str, perf: dict[int, float] | None = None,
     """{réglage: {version: [performances]}} des vidéos qui ont noté leurs versions. Les réglages faits pour les
     interactions (metric « eng ») sont jugés sur le taux de likes / commentaires / partages."""
     specs = factors(kind)
+    hook: dict[int, float] | None = None
+    if any(sp.get("metric") == "hook" for sp in specs.values()):
+        from . import learning
+
+        try:
+            hook = learning.hook_scores(perf)
+        except Exception as e:
+            log.debug("Rétention illisible : %s", e)
     if eng is None and any(sp.get("metric") == "eng" for sp in specs.values()):
         from . import learning
 
@@ -124,6 +139,8 @@ def results(kind: str, perf: dict[int, float] | None = None,
                 if info["_cid"] not in (eng or {}):
                     continue  # trop peu de vues pour juger les interactions
                 p_f = eng[info["_cid"]]
+            elif (specs.get(f) or {}).get("metric") == "hook" and hook:
+                p_f = hook.get(info["_cid"], p)
             else:
                 p_f = p
             table.setdefault(f, {}).setdefault(v, []).append(p_f)
@@ -135,9 +152,14 @@ def score(vals: list[float]) -> float:
     return (sum(vals) + 1.0) / (len(vals) + 2)
 
 
+def need_for(spec: dict) -> int:
+    s = get_settings()
+    return max(1, s.opening_min if spec.get("bandit") else s.experiment_min)
+
+
 def winner(spec: dict, vals: dict[str, list[float]]) -> str:
     """Version à utiliser : la version par défaut, sauf si une autre fait nettement mieux sur assez de vidéos."""
-    need = max(1, get_settings().experiment_min)
+    need = need_for(spec)
     best = spec["default"]
     ref = vals.get(best, [])
     if len(ref) < need:
@@ -147,6 +169,23 @@ def winner(spec: dict, vals: dict[str, list[float]]) -> str:
         got = vals.get(v, [])
         if v != best and len(got) >= need and score(got) > top:
             best, top = v, score(got)
+    return best
+
+
+def bandit(spec: dict, vals: dict[str, list[float]], rng: random.Random) -> str:
+    """Choix d'une version parmi plusieurs (accroche) : tant qu'une version a moins de OPENING_MIN vidéos
+    mesurées, on alterne en prenant la moins essayée (chaque clip a une ouverture différente). Ensuite la
+    meilleure est utilisée, sauf OPENING_EXPLORE des clips qui continuent d'essayer les autres."""
+    need = need_for(spec)
+    counts = {v: len(vals.get(v, [])) for v in spec["variants"]}
+    if min(counts.values()) < need:
+        least = min(counts.values())
+        return rng.choice([v for v in spec["variants"] if counts[v] == least])
+    best = winner(spec, vals)
+    if rng.random() < get_settings().opening_explore:
+        others = [v for v in spec["variants"] if v != best]
+        least = min(counts[v] for v in others)
+        return rng.choice([v for v in others if counts[v] == least])
     return best
 
 
@@ -164,16 +203,21 @@ def choose(kind: str, rng: random.Random | None = None, perf: dict[int, float] |
         log.debug("Résultats des essais illisibles : %s", e)
         table = {}
     out = {f: winner(spec, table.get(f, {})) for f, spec in specs.items()}
+    for f, spec in specs.items():  # accroche : variée à chaque clip, indépendamment des autres essais
+        if spec.get("bandit") and s.opening_test:
+            out[f] = bandit(spec, table.get(f, {}), rng)
+            if out[f] != spec["default"]:
+                log.info("Accroche (%s) : %s", KINDS.get(kind, kind), label(out[f]))
     need = max(1, s.experiment_min)
     for f, spec in specs.items():  # essai A/B rapide (moitié des vidéos) tant qu'une version manque de mesures
         counts = {v: len(table.get(f, {}).get(v, [])) for v in spec["variants"]}
-        if spec.get("ab") and s.experiment_rate > 0 and min(counts.values()) < need and rng.random() < spec["ab"]:
+        if spec.get("ab") and not spec.get("bandit") and s.experiment_rate > 0 and min(counts.values()) < need and rng.random() < spec["ab"]:
             others = [v for v in spec["variants"] if v != out[f]]
             least = min(counts[v] for v in others)
             out[f] = rng.choice([v for v in others if counts[v] == least])
             log.info("Essai A/B (%s) : « %s » = %s", KINDS.get(kind, kind), spec["label"], label(out[f]))
             return out
-    testable = [f for f, spec in specs.items() if len(spec["variants"]) > 1]
+    testable = [f for f, spec in specs.items() if len(spec["variants"]) > 1 and not spec.get("bandit")]
     if testable and rng.random() < s.experiment_rate:
         f = rng.choice(testable)
         others = [v for v in specs[f]["variants"] if v != out[f]]

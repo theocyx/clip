@@ -282,6 +282,28 @@ def performances() -> dict[int, float]:
     return {cid: sum(v) / len(v) for cid, v in per_clip.items()}
 
 
+def hook_scores(perf: dict[int, float] | None = None) -> dict[int, float]:
+    """{clip_id: 0-1} pour juger l'accroche des 2 premières secondes : la rétention moyenne (on reste au lieu de
+    swiper) compte le plus, les vues ensuite (le fil ne pousse que les Shorts qu'on ne swipe pas), comparées aux
+    autres Shorts de la plateforme. Sans rétention mesurée (TikTok, < 3 Shorts), la performance générale."""
+    per_clip: dict[int, list[float]] = {}
+    for rows in _rows_at_age().values():
+        rows = [(cid, st) for cid, st in rows if st.avg_view_pct is not None and st.views >= 20]
+        if len(rows) < 3:
+            continue
+        ret = np.array([st.avg_view_pct for _, st in rows], float)
+        views = np.array([st.views for _, st in rows], float)
+        if ret.std() < 1e-9 and views.std() < 1e-9:
+            continue
+        score = 0.65 * _z(ret) + 0.35 * _z(np.log1p(views))
+        for (cid, _), r in zip(rows, _rank01(score)):
+            per_clip.setdefault(cid, []).append(float(r))
+    out = {cid: sum(v) / len(v) for cid, v in per_clip.items()}
+    for cid, p in (perf or {}).items():
+        out.setdefault(cid, p)
+    return out
+
+
 # ---------- Apprentissage ----------
 
 def _clip_rows(perf: dict[int, float]) -> list[dict]:
