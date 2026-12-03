@@ -143,6 +143,33 @@ def use_teaser(tun: dict) -> bool:
     return random.random() < keep
 
 
+def plan_opening(opening: str, segments: list[dict], m, begin: float, end: float):
+    """(extrait d'ouverture, accroche réellement faite, texte de la question) pour l'accroche choisie.
+    « pic » sans pic exploitable ou « question » sans question correcte : on revient au texte choc."""
+    s = get_settings()
+    if opening == "pic":
+        tease = highlights.teaser(segments, m.features.get("peak"), begin, end, max(2.0, s.teaser_seconds))
+        return (tease, "pic", "") if tease else (None, "titre", "")
+    if opening == "question":
+        q = engage.opening_question(m.hook or "", m.features.get("question", ""))
+        return (None, "question", q) if q else (None, "titre", "")
+    if opening == "zoom" and s.opening_zoom_seconds > 0:
+        return None, "zoom", ""
+    return None, "titre", ""
+
+
+def opening_zoom(punch: list[tuple[float, float]] | None) -> list[tuple[float, float]]:
+    """Zoom d'entrée sur les 1res secondes, ajouté au zoom de réaction (fenêtres qui se chevauchent fusionnées)."""
+    first = (0.0, round(get_settings().opening_zoom_seconds, 2))
+    out = [first]
+    for a, b in sorted(punch or []):
+        if a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 def punch_windows(peak, body: list[tuple[float, float]], teaser=None) -> list[tuple[float, float]] | None:
     """Fenêtre de zoom (temps du clip final) sur la réaction au moment fort, None s'il n'est pas dans ce morceau."""
     if peak is None:
@@ -521,6 +548,15 @@ def citation_title(video: Video, m, exp: dict) -> str:
     return "citation"
 
 
+def exp_of(exp: dict, react_zoom: bool, opened: str) -> dict:
+    """Versions réellement utilisées pour ce Short (enregistrées pour l'apprentissage)."""
+    out = {**exp, "zoom": "on" if react_zoom else "off"}
+    out.pop("opening", None)
+    if opened:
+        out["opening"] = opened
+    return out
+
+
 def render_moments(video: Video, src: Path, segments: list[dict], moments: list) -> int:
     s = get_settings()
     video_id = video.id
@@ -556,8 +592,10 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
         pop = experiments.on(exp, "pop")
         cta = CTA_TEXTS.get(experiments.value(exp, "cta"), "")
         ask = experiments.on(exp, "ask")
-        tease = None
-        if use_teaser(tun):
+        tease, opening, open_q = None, "", ""
+        if s.experiments and s.opening_test and experiments.value(exp, "opening"):
+            tease, opening, open_q = plan_opening(experiments.value(exp, "opening"), segments, m, parts[0][0], m.end)
+        elif use_teaser(tun):
             tease = highlights.teaser(segments, m.features.get("peak"), parts[0][0], m.end, s.teaser_seconds)
         for i, (a, b) in enumerate(parts, 1):
             if i in done_parts:
@@ -566,10 +604,13 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
             stop_if_stopping()
             label = f"Partie {i}/{len(parts)}" if len(parts) > 1 else ""
             out = s.clips_dir / str(video_id) / f"{group}_p{i}.mp4"
-            t_i, body, punch = None, [(a, b)], None
+            t_i, body, punch, react_zoom = None, [(a, b)], None, False
+            opened = opening if i == 1 else ""  # l'accroche ne concerne que la 1re partie
             thumb, thumb_wide, frame0 = "", "", False
             try:
                 hook_text = (m.hook or m.title) if s.hook_title else ""
+                if opened == "question":
+                    hook_text = open_q
                 png = ""
                 if mag:  # titre d'ouverture dessiné à part (style.title_png), sans emoji à l'écran
                     hook_text = hook.strip_emojis(hook_text)
@@ -584,6 +625,9 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                 end_text = (engage.end_card(m.features.get("question", ""), i, len(parts))
                             if ask and s.end_question else "")
                 punch = punch_windows(m.features.get("peak"), body, t_i) if experiments.on(exp, "zoom") else None
+                react_zoom = bool(punch)
+                if opened == "zoom":
+                    punch = opening_zoom(punch)
                 dress = dressing(video, src, out, m, cam, body, t_i, hook_text) if mag else Dressing()
                 if mag and s.short_thumbnail and i == 1:
                     thumb, thumb_wide = make_thumbnail(video, src, out, m, cam, hook_text or m.title, a, b)
@@ -606,7 +650,9 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                     if not (t_i or len(body) > 1 or punch or s.progress_bar or len(dress.extras) > 1):
                         raise
                     log.warning("Montage dynamique impossible (%s), rendu simple.", str(e)[-200:])
-                    t_i, body, punch = None, [(a, b)], None
+                    t_i, body, punch, react_zoom = None, [(a, b)], None, False
+                    if opened in ("pic", "zoom"):
+                        opened = "titre"
                     # seuls le titre d'ouverture et la 1re image (miniature) restent
                     keep = [e for k, e in enumerate(dress.extras) if (k == 0 and dress.title) or e[0] == thumb]
                     ass = subtitles.build_ass(segments, a, b, s.font_name, label, ass_hook, hook_secs,
@@ -638,7 +684,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "wide": wide, "cam": cam.as_dict() if cam is not None else None,
                                                   "wide_peak": highlights.out_time(body, m.features["peak"])
                                                   if wide and m.features.get("peak") is not None else None,
-                                                  "exp": {**exp, "zoom": "on" if punch else "off"}
+                                                  "exp": exp_of(exp, react_zoom, opened)
                                                   if status == "ready" else {}})
                 if status == "ready":
                     created += 1

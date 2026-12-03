@@ -330,6 +330,13 @@ class Settings(BaseSettings):
     title_test_share: float = 0.5  # part des clips qui testent l'autre style de titre tant qu'il n'est pas tranché
     experiment_min: int = 4  # vidéos mesurées par version avant de pouvoir la déclarer meilleure
     sub_pop: bool = True  # sous-titres qui apparaissent avec un petit effet de rebond
+    # Accroche des 2 premières secondes des Shorts : texte choc (titre), début sur le pic (cold open), zoom d'entrée
+    # ou question à l'écran ; variée par clip puis la meilleure (rétention + vues) est favorisée
+    opening_test: bool = True
+    opening_default: str = "titre"
+    opening_min: int = 5  # Shorts mesurés par ouverture avant de pouvoir la déclarer meilleure
+    opening_explore: float = 0.2  # une fois tranché : part des Shorts qui continuent d'essayer les autres
+    opening_zoom_seconds: float = 1.8
 
     # Croissance de la chaîne (app/growth.py) : on double ce qui marche, on coupe ce qui ne marche pas
     subscribe_link: bool = True  # lien « abonne-toi » en un clic dans les descriptions YouTube

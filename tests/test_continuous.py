@@ -160,6 +160,7 @@ def _seed(kind_info: dict, perfs: list[tuple[dict, float]], key: str) -> dict[in
 def test_choose_defaults_and_one_trial_at_a_time(monkeypatch):
     cfg = get_settings()
     specs = experiments.factors("clip")
+    monkeypatch.setattr(cfg, "opening_test", False)  # accroche variée à part (tests/test_opening.py)
     monkeypatch.setattr(cfg, "experiments", False)
     assert experiments.choose("clip", perf={}) == {f: s["default"] for f, s in specs.items()}
     monkeypatch.setattr(cfg, "experiments", True)
