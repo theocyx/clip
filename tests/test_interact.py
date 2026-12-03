@@ -43,7 +43,8 @@ def _clip(s, key, info, title="Domingo GTA 6 : la poursuite", published_min=None
     return c, p
 
 
-def test_comment_text():
+def test_comment_text(monkeypatch):
+    monkeypatch.setattr(get_settings(), "comment_sub_line", False)
     assert interact.comment_text({"question": "Il aurait dû fuir ou se rendre ?"}) == \
         "Il aurait dû fuir ou se rendre ? 👇"
     assert interact.comment_text({"kind": "news"}, "Grève SNCF") in [q + " 👇" for q in interact.NEWS_QUESTIONS]
@@ -64,7 +65,7 @@ def test_first_comment_posted_once(monkeypatch):
     monkeypatch.setattr(youtube, "comment", lambda vid, text: sent.append((vid, text)) or "c1")
     assert interact.run() == 0  # autorisation pas encore accordée : rien
     monkeypatch.setattr(youtube, "can_comment", lambda: True)
-    assert interact.run() == 1 and sent == [(f"yt{old.id}", "Tu lui pardonnes ? 👇")]  # la récente attend 3 min
+    assert interact.run() == 1 and sent == [(f"yt{old.id}", "Tu lui pardonnes ? 👇\n\n" + interact.SUB_COMMENT["clip"])]  # la récente attend 3 min
     assert interact.run() == 0  # jamais deux fois
     with db.session() as s:
         info = json.loads(s.get(ClipInfo, old.id).data)
@@ -101,7 +102,9 @@ def test_interaction_tests_judged_on_engagement(monkeypatch):
     table = experiments.results("clip", perf, eng={a.id: 0.95, b.id: 0.1})
     assert table["zoom"] == {"on": [0.2], "off": [0.9]}  # montage : jugé sur la performance générale
     assert table["ask"] == {"on": [0.95], "off": [0.1]}  # question à l'écran : jugée sur les interactions
-    assert table["cta"] == {"abonne": [0.95], "partage": [0.1]}  # ancienne valeur « on » = « abonne »
+    assert "cta" not in table  # appel à s'abonner : jugé sur les abonnés, pas encore relevés
+    table = experiments.results("clip", perf, eng={a.id: 0.95, b.id: 0.1}, subs={a.id: 0.7, b.id: 0.3})
+    assert table["cta"] == {"abonne": [0.7], "partage": [0.3]}  # ancienne valeur « on » = « abonne »
     assert "ask" not in experiments.results("clip", perf, eng={})  # trop peu de vues pour juger : pas compté
     _cleanup()
 

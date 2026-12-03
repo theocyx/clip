@@ -498,7 +498,8 @@ def description(clip: Clip, video: Video) -> tuple[str, list[str]]:
     ask = clip_question(clip)
     if ask:
         lines += [ask, ""]
-    extra = [x for x in (interact.share_line("clip"), growth.subscribe_line("clip")) if x]
+    extra = [x for x in (interact.series_line(clip.id), interact.share_line("clip"),
+                         growth.subscribe_line("clip")) if x]
     if extra:
         lines += extra + [""]
     if name:
