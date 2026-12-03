@@ -49,7 +49,8 @@ class Done(BaseModel):
 def poll(body: Poll):
     gpu.hello(body.name, body.caps)
     job = gpu.claim(body.name, body.kinds)
-    return {"job": gpu.job_view(job) if job else None}
+    # llm : l'utilisateur autorise ou non l'IA de la tour (sur non, elle arrête Ollama)
+    return {"job": gpu.job_view(job) if job else None, "llm": gpu.llm_enabled()}
 
 
 @router.get("/jobs/{job_id}/input")

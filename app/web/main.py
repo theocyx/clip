@@ -304,6 +304,13 @@ def platform_toggle(platform: str, on: str = Form(...), next: str = Form("/")):
     return back(next if next in ("/", "/accounts") else "/")
 
 
+@app.post("/tower/llm")
+def tower_llm_toggle(on: str = Form(...)):
+    """Oui/non : IA (Ollama) de la tour gaming. Sur non, la tour l'arrête et l'IA du serveur répond."""
+    gpu.set_llm_enabled(on == "1")
+    return back("/")
+
+
 @app.post("/platforms/{platform}/drop")
 def platform_drop(platform: str, next: str = Form("/")):
     if platform not in platforms.PLATFORMS:

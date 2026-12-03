@@ -54,6 +54,9 @@
       <span class="mut">({{ tower.name }}{% if tower.whisper %} · Whisper {{ tower.whisper }}{% endif %}{% if tower.llm %} · IA {{ tower.llm }}{% endif %}{% if tower.render %} · montage {{ tower.render }} 60 i/s{% endif %})</span>
       {% if tower.running %} · transcription en cours {{ tower.running.progress|round|int }} %{% endif %}
     {% else %}<span class="mut">éteinte{% if tower.seen %} (vue le {{ tower.seen|local }}){% endif %} : le serveur calcule seul</span>{% endif %}
+    · IA de la tour : {% if tower.llm_on %}<span class="ok">activée</span>{% else %}<span class="mut">désactivée (IA du serveur)</span>{% endif %}
+    <form class="inline" method="post" action="/tower/llm"><input type="hidden" name="on" value="{{ '0' if tower.llm_on else '1' }}">
+      <button class="{{ 'sec' if tower.llm_on else '' }}">{{ 'Désactiver' if tower.llm_on else 'Activer' }}</button></form>
     · 24 h : {{ tower.done_24h }} calcul(s) dont {{ tower.transcribed_24h }} transcription(s), {{ tower.rendered_24h }} montage(s){% if tower.lost_24h %}, <span class="err">{{ tower.lost_24h }} repris par le serveur</span>{% endif %}</p>
   {% endif %}
   <p class="mut">Alerte par notification si disque &gt; {{ h.cfg.health_disk_pct|int }} %, CPU &gt; {{ h.cfg.health_temp_max|int }} °C, mémoire &gt; {{ h.cfg.health_ram_pct|int }} % ou service planté{% if not h.cfg.health %} (alertes désactivées : HEALTH=false){% endif %}.</p>
