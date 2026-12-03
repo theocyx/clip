@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 KINDS = {"clip": "Clips", "news": "Actus", "story": "Histoires"}
 PACE = {"posee": 0.94, "normale": 1.0, "rapide": 1.07}  # multiplicateur du débit de la voix
 LABELS = {"on": "avec", "off": "sans", "posee": "posée", "normale": "normale", "rapide": "rapide",
-          "abonne": "« Abonne-toi »", "partage": "« Envoie ça à un pote »",
+          "abonne": "« Abonne-toi »", "partage": "« Envoie ça à un pote »", "suite": "« La suite demain : abonne-toi »",
           "action": "« Streamer fait X »", "citation": "« citation » du streamer",
           "titre": "texte choc", "pic": "début sur le pic", "zoom": "zoom d'entrée", "question": "question à l'écran"}
 OPENINGS = ["titre", "pic", "zoom", "question"]  # accroches des 2 premières secondes (essai « opening »)
@@ -52,8 +52,9 @@ def factors(kind: str) -> dict[str, dict]:
             # essais faits pour les interactions : jugés sur les likes / commentaires / partages (metric « eng »)
             "ask": {"label": "Question à l'écran en fin de clip", "variants": ["off", "on"],
                     "default": onoff(s.end_card), "metric": "eng"},
-            "cta": {"label": "Appel à l'écran en fin de clip", "variants": ["off", "abonne", "partage"],
-                    "default": "abonne" if s.clip_cta else "off", "metric": "eng"},
+            # appel à l'écran : son but est l'abonnement, jugé sur les abonnés gagnés pour 1000 vues (« subs »)
+            "cta": {"label": "Appel à l'écran en fin de clip", "variants": ["off", "abonne", "partage", "suite"],
+                    "default": "suite" if s.clip_cta else "off", "metric": "subs"},
             # titre : jugé sur les vues ; testé sur TITLE_TEST_SHARE des clips tant qu'il n'est pas tranché
             "title": {"label": "Style du titre", "variants": ["action", "citation"],
                       "default": s.clip_title_style if s.clip_title_style in ("action", "citation") else "action",
@@ -111,19 +112,22 @@ def measured(kind: str, perf: dict[int, float] | None = None) -> list[tuple[floa
 
 
 def results(kind: str, perf: dict[int, float] | None = None,
-            eng: dict[int, float] | None = None) -> dict[str, dict[str, list[float]]]:
+            eng: dict[int, float] | None = None,
+            subs: dict[int, float] | None = None) -> dict[str, dict[str, list[float]]]:
     """{réglage: {version: [performances]}} des vidéos qui ont noté leurs versions. Les réglages faits pour les
-    interactions (metric « eng ») sont jugés sur le taux de likes / commentaires / partages."""
+    interactions (metric « eng ») sont jugés sur le taux de likes / commentaires / partages, ceux faits pour
+    l'abonnement (metric « subs ») sur les abonnés gagnés pour 1000 vues."""
     specs = factors(kind)
-    hook: dict[int, float] | None = None
-    if any(sp.get("metric") == "hook" for sp in specs.values()):
+    metrics = {sp.get("metric") for sp in specs.values()}
+    hook: dict[int, float] = {}
+    if "hook" in metrics:
         from . import learning
 
         try:
             hook = learning.hook_scores(perf)
         except Exception as e:
             log.debug("Rétention illisible : %s", e)
-    if eng is None and any(sp.get("metric") == "eng" for sp in specs.values()):
+    if eng is None and "eng" in metrics:
         from . import learning
 
         try:
@@ -131,15 +135,25 @@ def results(kind: str, perf: dict[int, float] | None = None,
         except Exception as e:  # base pas prête : on juge sur la performance générale
             log.debug("Taux d'interaction illisible : %s", e)
             eng = {}
+    if subs is None and "subs" in metrics:
+        from . import learning
+
+        try:
+            subs = learning.sub_conversion()
+        except Exception as e:
+            log.debug("Abonnés par vidéo illisibles : %s", e)
+            subs = {}
+    by_metric = {"eng": eng or {}, "subs": subs or {}}
     table: dict[str, dict[str, list[float]]] = {}
     for p, info in measured(kind, perf):
         for f, v in (info.get("exp") or {}).items():
             v = ALIASES.get((f, str(v)), str(v))
-            if (specs.get(f) or {}).get("metric") == "eng":
-                if info["_cid"] not in (eng or {}):
-                    continue  # trop peu de vues pour juger les interactions
-                p_f = eng[info["_cid"]]
-            elif (specs.get(f) or {}).get("metric") == "hook" and hook:
+            metric = (specs.get(f) or {}).get("metric")
+            if metric in by_metric:
+                if info["_cid"] not in by_metric[metric]:
+                    continue  # trop peu de vues (ou abonnés pas encore relevés) pour juger
+                p_f = by_metric[metric][info["_cid"]]
+            elif metric == "hook":
                 p_f = hook.get(info["_cid"], p)
             else:
                 p_f = p

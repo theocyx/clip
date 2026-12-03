@@ -9,7 +9,11 @@
 - `community_loop` (toutes les COMMUNITY_EVERY min) : la chaîne répond aux commentaires des spectateurs (IA locale,
   une phrase qui relance la discussion : un spectateur qui reçoit une réponse revient et s'abonne bien plus
   souvent) et range chaque vidéo dans une playlist par streamer (« Squeezie GTA 6 : les meilleurs moments »),
-  qui se regarde à la suite et ressort dans la recherche. Même autorisation que le 1er commentaire."""
+  qui se regarde à la suite et ressort dans la recherche. Même autorisation que le 1er commentaire.
+- Série par streamer (3/12 : ~0,4 abonné/jour pour ~5000 vues/jour) : chaque clip GTA est un épisode
+  (« 📺 Série Squeezie GTA 6 · épisode 12 » en description) et le 1er commentaire donne une raison de s'abonner
+  (« abonne-toi pour ne pas rater le 13 »). YouTube n'offre pas l'épinglage de commentaire dans son API : le 1er
+  commentaire de la chaîne reste en général en haut grâce à son badge de créateur."""
 from __future__ import annotations
 
 import json
@@ -40,8 +44,76 @@ def share_line(kind: str = "clip") -> str:
     return SHARE.get(kind, "") if get_settings().share_line else ""
 
 
-def comment_text(info: dict, title: str = "") -> str:
-    """Texte du 1er commentaire : la question du clip, sinon une question de repli selon le type de vidéo."""
+# ---------- Série par streamer (« épisode X ») ----------
+
+def series_name(streamer: str) -> str:
+    return f"{streamer.strip()} GTA 6" if streamer.strip() else ""
+
+
+def episode(clip_id: int) -> tuple[str, int]:
+    """(série, n° d'épisode) d'un clip GTA : ses Shorts YouTube du même streamer publiés jusqu'à lui (lui compris ;
+    un clip pas encore publié prend le numéro suivant). ("", 0) hors série (actu, histoire, compil, sans streamer)."""
+    if not get_settings().series:
+        return "", 0
+    with db.session() as s:
+        clip = s.get(Clip, clip_id)
+        video = s.get(Video, clip.video_id) if clip else None
+        if not clip or not video or not video.source_id:
+            return "", 0
+        row = s.get(ClipInfo, clip_id)
+        try:
+            info = json.loads(row.data) if row else {}
+        except ValueError:
+            info = {}
+        if growth.kind_of(info) != "clip":
+            return "", 0
+        src = s.get(Source, video.source_id)
+        name = series_name(info.get("streamer") or (src.name if src else "") or "")
+        if not name:
+            return "", 0
+        mine = s.exec(select(Post).where(Post.clip_id == clip_id, Post.platform == "youtube",
+                                         Post.status == "published", Post.published_at != None)).first()  # noqa: E711
+        cutoff = mine.published_at if mine else now()
+        ids = set(s.exec(select(Post.clip_id).join(Clip, Clip.id == Post.clip_id).join(Video, Video.id == Clip.video_id)
+                         .where(Video.source_id == video.source_id, Post.platform == "youtube",
+                                Post.status == "published", Post.published_at <= cutoff)).all())
+    ids.add(clip_id)
+    return name, len(ids)
+
+
+def series_line(clip_id: int) -> str:
+    """Ligne de description « 📺 Série Squeezie GTA 6 · épisode 12 » ("" hors série)."""
+    name, n = episode(clip_id)
+    return f"📺 Série « {name} » · épisode {n}" if name else ""
+
+
+SUB_COMMENT = {"news": "🔔 Abonne-toi : l'actu en 1 minute chaque jour",
+               "story": "🔔 Abonne-toi : une nouvelle histoire vraie chaque jour",
+               "compil": "🔔 Abonne-toi pour ne pas rater le prochain TOP",
+               "clip": "🔔 Abonne-toi : les meilleurs moments GTA 6 chaque jour"}
+
+
+def sub_comment_line(info: dict, clip_id: int | None = None) -> str:
+    """2e ligne du 1er commentaire : la raison de s'abonner (l'épisode suivant de la série si possible)."""
+    if not get_settings().comment_sub_line:
+        return ""
+    kind = growth.kind_of(info)
+    if kind == "clip" and clip_id is not None:
+        name, n = episode(clip_id)
+        if name:
+            return f"🔔 Épisode {n} de la série {name} : abonne-toi pour ne pas rater le {n + 1}"
+    return SUB_COMMENT.get(kind, "")
+
+
+def comment_text(info: dict, title: str = "", clip_id: int | None = None) -> str:
+    """Texte du 1er commentaire : la question du clip (sinon une question de repli selon le type de vidéo), puis
+    la raison de s'abonner. La question reste en 1re ligne : c'est elle qu'on voit sans déplier."""
+    q = question_text(info, title)
+    sub = sub_comment_line(info, clip_id)
+    return f"{q}\n\n{sub}" if q and sub else q
+
+
+def question_text(info: dict, title: str = "") -> str:
     kind = growth.kind_of(info)
     if kind == "compil":
         return "C'est lequel ton moment préféré ? Donne juste le numéro 👇"
@@ -91,7 +163,7 @@ def run() -> int:
         return 0
     done = 0
     for post, clip, info in due_posts()[:PER_RUN]:
-        text = comment_text(info, clip.title)
+        text = comment_text(info, clip.title, clip.id)
         if not text:
             _save(clip.id, {**info, "comment_tries": TRIES})
             continue

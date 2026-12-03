@@ -352,7 +352,9 @@ class Settings(BaseSettings):
     reserve_max: int = 20  # clips gardés en réserve au plus, par plateforme (les mieux notés)
     # Les streamers dont les clips marchent le mieux sont enregistrés et traités en premier
     source_priority: bool = True
-    clip_cta: bool = False  # appel « abonne-toi » à l'écran en fin de clip (testé par l'amélioration continue)
+    # appel à l'écran en fin de clip, testé par l'amélioration continue et jugé sur les abonnés gagnés pour 1000 vues
+    # (3/12 : ~0,4 abonné/jour pour ~5000 vues/jour : on le met par défaut, « LA SUITE DEMAIN : ABONNE-TOI »)
+    clip_cta: bool = True
     # Estimation des revenus une fois monétisée (€ pour 1000 vues, part du créateur, chaîne FR ; fourchette ×0,5-×2)
     rpm_shorts: float = 0.04  # Shorts : quelques centimes pour 1000 vues
     rpm_long: float = 1.5  # vidéos longues (compilations) gaming FR
@@ -365,6 +367,10 @@ class Settings(BaseSettings):
     playlists: bool = True  # chaque vidéo rangée dans une playlist par streamer (« Squeezie GTA 6 : … »)
     community_every: float = 15  # minutes entre deux tours (réponses, playlists)
     share_line: bool = True  # « 📤 Envoie-le à un pote… » dans les descriptions YouTube
+    # Série par streamer : « 📺 Série Squeezie GTA 6 · épisode 12 » (description) et appel à s'abonner pour
+    # l'épisode suivant sous la question du 1er commentaire (YouTube ne permet pas d'épingler par l'API)
+    series: bool = True
+    comment_sub_line: bool = True
     # Compilations longues hebdomadaires (app/compile.py) : les seules vidéos qui font des heures de visionnage
     compil: bool = True  # réglable aussi depuis la page Statistiques
     compil_kinds: str = "clip"  # clip (meilleurs moments GTA), story (histoires), news, séparés par des virgules

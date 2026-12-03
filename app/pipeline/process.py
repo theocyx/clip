@@ -529,8 +529,9 @@ def render_wide_master(src: Path, out: Path, body: list[tuple[float, float]], se
         return ""
 
 
-# appel à l'écran en fin de clip (essai « cta », jugé sur les interactions)
-CTA_TEXTS = {"abonne": "ABONNE-TOI POUR PLUS DE GTA 6", "partage": "ENVOIE ÇA À UN POTE QUI JOUE À GTA"}
+# appel à l'écran en fin de clip (essai « cta », jugé sur les abonnés gagnés pour 1000 vues)
+CTA_TEXTS = {"abonne": "ABONNE-TOI POUR PLUS DE GTA 6", "partage": "ENVOIE ÇA À UN POTE QUI JOUE À GTA",
+             "suite": "LA SUITE DEMAIN : ABONNE-TOI"}
 
 
 def citation_title(video: Video, m, exp: dict) -> str:
