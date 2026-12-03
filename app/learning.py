@@ -257,6 +257,36 @@ def engagement() -> dict[int, float]:
     return {cid: sum(v) / len(v) for cid, v in per_clip.items()}
 
 
+SUB_MIN_VIEWS = 100  # en dessous, 0 abonné ne veut rien dire
+
+
+def _midrank01(x: np.ndarray) -> np.ndarray:
+    """Rang 0-1 où les ex æquo partagent le rang moyen (la plupart des Shorts gagnent 0 abonné)."""
+    if len(x) < 2:
+        return np.full(len(x), 0.5)
+    order = np.argsort(x, kind="stable")
+    ranks = np.empty(len(x), float)
+    ranks[order] = np.arange(len(x), dtype=float)
+    for v in np.unique(x):
+        m = x == v
+        ranks[m] = ranks[m].mean()
+    return ranks / (len(x) - 1)
+
+
+def sub_conversion() -> dict[int, float]:
+    """{clip_id: 0-1} : abonnés gagnés pour 1000 vues (YouTube Analytics, dernier relevé) comparés aux autres
+    Shorts YouTube. Sert à juger l'appel à s'abonner. Vide tant qu'aucun Short n'a fait gagner d'abonné."""
+    with db.session() as s:
+        posts = s.exec(select(Post).where(Post.status == "published", Post.platform == "youtube")).all()
+    latest = latest_stats([p.id for p in posts])
+    rows = [(p.clip_id, st) for p in posts if (st := latest.get(p.id)) is not None
+            and st.subs is not None and st.views >= SUB_MIN_VIEWS]
+    if len(rows) < 3 or not any(st.subs for _, st in rows):
+        return {}
+    rate = np.array([1000 * st.subs / max(st.views, 1) for _, st in rows], float)
+    return {cid: float(r) for (cid, _), r in zip(rows, _midrank01(rate))}
+
+
 def performances() -> dict[int, float]:
     """{clip_id: performance 0-1}, comparée aux autres clips de la même plateforme."""
     per_clip: dict[int, list[float]] = {}
