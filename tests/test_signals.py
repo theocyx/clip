@@ -65,19 +65,20 @@ def test_server_rates_with_bigger_model_when_downloaded(monkeypatch):
     llm._rate_checked.clear()
 
 
-def test_alert_when_tower_is_on_without_its_ai(monkeypatch):
-    monkeypatch.setattr(get_settings(), "gpu_llm", True)
-    monkeypatch.setattr(gpu, "status", lambda: {"online": True, "caps": {"transcribe": "large-v3", "render": "x"}})
-    monkeypatch.setattr(health, "ping", lambda *a, **k: True)
-    health._fails.pop("tower_llm", None)
-    health.worker_problems()
-    assert "tower_llm" in health.worker_problems()  # 2e vérification ratée de suite : alerte
-    monkeypatch.setattr(gpu, "status", lambda: {"online": True, "caps": {"llm": "qwen2.5:14b"}})
-    assert "tower_llm" not in health.worker_problems()
+def test_tower_never_starts_ollama_by_default(monkeypatch):
+    started = []
+    monkeypatch.setattr(tower, "capabilities", lambda c: {"transcribe": "large-v3"})
+    monkeypatch.setattr(tower, "start_ollama", lambda c, **k: started.append(1) or True)
+    t = tower.Tower(dict(tower.DEFAULTS, server="https://s", token="t"))
+    assert "llm" not in t.refresh_caps()
+    assert started == []  # IA non lancée : le serveur garde les questions
+    t.cfg["ollama_autostart"], t.caps = True, {}
+    t.refresh_caps()
+    assert started == [1]
 
 
 def test_tower_starts_ollama_when_it_is_not_running(monkeypatch):
-    cfg = dict(tower.DEFAULTS)
+    cfg = dict(tower.DEFAULTS, ollama_autostart=True)
     state = {"up": False, "started": []}
     monkeypatch.setattr(tower, "ollama_models", lambda c: ["qwen2.5:14b"] if state["up"] else [])
     monkeypatch.setattr(tower, "ollama_exe", lambda: "ollama.exe")
