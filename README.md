@@ -57,6 +57,18 @@ Pour 1 h de vidéo : transcription ≈ 15-25 min (`WHISPER_MODEL=small`), IA ≈
 
 ## Connecter TikTok
 
+### Sans app développeur (recommandé si TikTok a refusé l'app)
+
+Clip peut publier via [Upload-Post](https://www.upload-post.com), un service qui a déjà une app TikTok auditée : les vidéos partent **en public**, par l'API officielle (pas de robot qui clique dans un navigateur, donc pas de risque de blocage du compte). TikTok demande le plan **Basic** (~19 €/mois, envois illimités ; le plan gratuit n'inclut pas TikTok).
+
+1. Crée un compte sur upload-post.com, crée un profil (ex. `clip`) et connecte ton compte TikTok dedans.
+2. Génère une clé dans **API Keys**, puis dans `.env` : `UPLOADPOST_API_KEY=…` et `UPLOADPOST_USER=clip`.
+3. `docker compose up -d --build`, puis réactive TikTok sur le tableau de bord. La page **Comptes** affiche « Connecté via Upload-Post ».
+
+`UPLOADPOST_PRIVACY=SELF_ONLY` pour faire un premier essai en privé. Les vues TikTok ne sont pas relevées dans ce mode.
+
+### Avec ta propre app développeur
+
 1. Sur [developers.tiktok.com](https://developers.tiktok.com) : crée une app, ajoute les produits **Login Kit** et **Content Posting API** (avec *Direct Post*), scopes `user.info.basic`, `video.upload`, `video.publish`.
 2. URI de redirection : `https://<ton domaine>/auth/tiktok/callback` (le domaine doit être vérifié).
 3. Copie la *Client key* et le *Client secret* dans `.env`, redémarre, puis **Comptes → Connecter mon compte TikTok**.

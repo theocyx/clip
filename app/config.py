@@ -314,6 +314,11 @@ class Settings(BaseSettings):
     tiktok_mode: str = "direct"  # direct (publication) ou draft (brouillon dans l'appli TikTok)
     tiktok_privacy: str = "SELF_ONLY"  # SELF_ONLY tant que l'app n'est pas auditée, puis PUBLIC_TO_EVERYONE
     tiktok_stats: bool = False  # demande aussi le scope video.list (à activer dans l'app TikTok) pour lire les vues
+    # Publication TikTok sans app développeur : passe par Upload-Post (app TikTok déjà auditée, envoi public).
+    # Clé : app.upload-post.com → API Keys ; profil : nom du profil où le compte TikTok est connecté.
+    uploadpost_api_key: str = ""
+    uploadpost_user: str = ""
+    uploadpost_privacy: str = "PUBLIC_TO_EVERYONE"  # ou SELF_ONLY pour un essai privé
 
     # Apprentissage : relevé des stats des clips publiés et ajustement automatique du montage
     learning: bool = True

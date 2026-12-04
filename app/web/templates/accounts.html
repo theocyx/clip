@@ -20,12 +20,14 @@
 </div>
 <div class="card">
   <h3>TikTok</h3>
-  {% if accounts.tiktok.connected %}
+  {% if accounts.tiktok.uploadpost %}
+    <p class="ok">Connecté via Upload-Post (profil {{ accounts.tiktok.uploadpost_user }}) : publication publique sans app développeur.</p>
+  {% elif accounts.tiktok.connected %}
     <p class="ok">Connecté : {{ accounts.tiktok.account }}</p>
     <form method="post" action="/accounts/tiktok/disconnect"><button class="sec">Déconnecter</button></form>
   {% elif accounts.tiktok.configured %}
     <a class="btn" href="/auth/tiktok">Connecter mon compte TikTok</a>
-  {% else %}<p class="mut">Renseigne TIKTOK_CLIENT_KEY et TIKTOK_CLIENT_SECRET dans .env (voir README).</p>{% endif %}
+  {% else %}<p class="mut">Renseigne UPLOADPOST_API_KEY et UPLOADPOST_USER dans .env (le plus simple, voir README), ou TIKTOK_CLIENT_KEY et TIKTOK_CLIENT_SECRET.</p>{% endif %}
   <p class="mut">URI de redirection à déclarer sur developers.tiktok.com : <code>{{ tt_redirect }}</code></p>
 </div>
 <div class="card">

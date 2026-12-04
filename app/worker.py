@@ -854,7 +854,7 @@ def plan(s) -> dict[str, dict]:
 def connected(platform: str) -> bool:
     if platform == "youtube":
         return youtube.configured() and creds.load("youtube") is not None and not youtube.auth_error()
-    return tiktok.configured() and creds.load("tiktok") is not None
+    return tiktok.connected()
 
 
 AUTH_EXPIRED_MSG = ("🔑 YouTube déconnecté : Google a refusé le jeton (expiré ou révoqué). Les envois sont en pause, "

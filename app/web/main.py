@@ -382,7 +382,8 @@ def accounts_status() -> dict:
                     "connected": creds.load("youtube") is not None, "expired": youtube.auth_error(),
                     "comments": youtube.can_comment()},
         "tiktok": {"configured": tiktok.configured(), "account": creds.account("tiktok"),
-                   "connected": creds.load("tiktok") is not None},
+                   "connected": creds.load("tiktok") is not None, "uploadpost": tiktok.via_uploadpost(),
+                   "uploadpost_user": get_settings().uploadpost_user},
     }
 
 
