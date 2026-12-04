@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     pace_ref_days: float = 7  # référence = médiane des clips GTA des N derniers jours
     # envois max par jour et par plateforme si PACE=false (0 = aucun). Les rafales (100/jour) faisaient 0 vue
     daily_cap: int = 10
+    # Mode buzz (app/boost.py) : quelques jours à fond, puis retour au normal tout seul
+    boost_level: int = 20  # Shorts par jour pendant le mode buzz
+    boost_min_llm: float = 7  # note IA minimum pendant le mode buzz (au lieu de PUBLISH_MIN_LLM / seuil appris)
+    boost_auto_until: str = "2026-12-06 23:59"  # lance le mode buzz une fois, tout seul, jusqu'à cette date (Paris). Vide = non
     # Pas deux fois de suite le même streamer : le prochain clip vient d'un autre streamer que les N derniers
     # Shorts publiés, s'il vaut au moins DIVERSE_MIN_RATIO du meilleur (sinon le meilleur part quand même)
     diverse_last: int = 2

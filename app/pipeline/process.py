@@ -263,6 +263,10 @@ def render_floor(tun: dict) -> float:
     s = get_settings()
     if s.clip_min_llm <= 0:
         return 0.0
+    from .. import boost
+    buzz = boost.min_llm()
+    if buzz is not None:  # mode buzz : seuil appris ignoré, clips montés dès 1 point sous sa note
+        return max(s.clip_min_llm, buzz - 1)
     publish = max(s.publish_min_llm, float(tun.get("min_llm") or 0)) if s.publish_min_llm > 0 else 0.0
     return max(s.clip_min_llm, publish - 1)
 
