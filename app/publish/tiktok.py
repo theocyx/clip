@@ -1,4 +1,5 @@
-"""Publication TikTok via la Content Posting API (v2)."""
+"""Publication TikTok via la Content Posting API (v2), ou via Upload-Post quand l'app développeur
+n'est pas validée (UPLOADPOST_API_KEY : leur app TikTok auditée publie en public, sans automatiser de navigateur)."""
 from __future__ import annotations
 
 import os
@@ -19,9 +20,52 @@ def redirect_uri() -> str:
     return get_settings().public_url.rstrip("/") + "/auth/tiktok/callback"
 
 
+UPLOADPOST = "https://api.upload-post.com/api"
+
+
+def via_uploadpost() -> bool:
+    s = get_settings()
+    return bool(s.uploadpost_api_key and s.uploadpost_user)
+
+
 def configured() -> bool:
     s = get_settings()
-    return bool(s.tiktok_client_key and s.tiktok_client_secret)
+    return via_uploadpost() or bool(s.tiktok_client_key and s.tiktok_client_secret)
+
+
+def connected() -> bool:
+    return via_uploadpost() or (configured() and creds.load("tiktok") is not None)
+
+
+def _uploadpost(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
+    """Envoi asynchrone puis suivi de l'état (jusqu'à ~15 min). Renvoie l'identifiant de la vidéo TikTok."""
+    s = get_settings()
+    headers = {"Authorization": f"Apikey {s.uploadpost_api_key}"}
+    data = {"user": s.uploadpost_user, "platform[]": "tiktok", "title": title[:2200],
+            "privacy_level": s.uploadpost_privacy, "cover_timestamp": str(max(0, int(cover_ms))),
+            "async_upload": "true"}
+    with httpx.Client(timeout=120) as http:
+        with open(path, "rb") as f:
+            r = http.post(f"{UPLOADPOST}/upload", headers=headers, data=data,
+                          files={"video": (os.path.basename(path), f, "video/mp4")}, timeout=900)
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code >= 400 or body.get("success") is False:
+            raise RuntimeError(f"Upload-Post : HTTP {r.status_code} {(body.get('message') or r.text)[:300]}")
+        rid = body.get("request_id")
+        if not rid:
+            return str(body.get("post_id") or "uploadpost")
+        for _ in range(tries):
+            time.sleep(wait)
+            st = http.get(f"{UPLOADPOST}/uploadposts/status", headers=headers, params={"request_id": rid}).json()
+            res = next((x for x in st.get("results") or [] if x.get("platform") == "tiktok"), {})
+            if st.get("status") == "completed" or res.get("status") == "completed" or res.get("success") is True:
+                return str(res.get("platform_post_id") or body.get("post_id") or rid)
+            if st.get("status") in ("failed", "not_found") or res.get("status") in ("failed", "skipped"):
+                raise RuntimeError(f"Upload-Post TikTok : {res.get('message') or st.get('message') or st.get('status')}")
+    return str(rid)
 
 
 def scopes() -> str:
@@ -86,6 +130,8 @@ def _check(r: httpx.Response) -> dict:
 
 def upload(path: str, title: str, cover_ms: int = 1000) -> str:
     """cover_ms : image de couverture (0 = 1re image, la miniature dessinée en style magazine)."""
+    if via_uploadpost():
+        return _uploadpost(path, title, cover_ms)
     s = get_settings()
     headers = {"Authorization": f"Bearer {_access_token()}", "Content-Type": "application/json; charset=UTF-8"}
     size = os.path.getsize(path)
@@ -132,7 +178,7 @@ def upload(path: str, title: str, cover_ms: int = 1000) -> str:
 def stats(video_ids: list[str]) -> dict[str, dict]:
     """Vues, likes, commentaires, partages (scope video.list). Seuls les vrais identifiants de vidéo comptent."""
     ids = [v for v in video_ids if v.isdigit()]
-    if not ids or not get_settings().tiktok_stats:
+    if not ids or not get_settings().tiktok_stats or via_uploadpost():
         return {}
     headers = {"Authorization": f"Bearer {_access_token()}", "Content-Type": "application/json; charset=UTF-8"}
     out: dict[str, dict] = {}
