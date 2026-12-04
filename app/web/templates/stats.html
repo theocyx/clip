@@ -44,6 +44,17 @@
   <p>Production du jour : <b>{{ mix.per_day.news }}</b> actu(s) et <b>{{ mix.per_day.story }}</b> histoire(s) par jour{% if mix.per_day.news == 0 or mix.per_day.story == 0 %} (0 = un essai tous les quelques jours seulement){% endif %}. Les clips GTA juste sous le seuil restent en réserve et partent quand la file serait vide.</p>
   {% else %}<p class="mut">Désactivé (GROWTH_MIX=false) : NEWS_PER_DAY / STORY_PER_DAY du .env s'appliquent.</p>{% endif %}
 
+  <h4>Mode buzz</h4>
+  {% if boost.on %}<p class="ok"><b>En cours jusqu'au {{ boost.until }}</b> : {{ boost.level }} Shorts par jour, note IA minimum {{ boost.min_llm }}, pas de seuil « top % », relecture IA sans attente. Retour au normal tout seul à la fin.</p>
+  {% else %}<p class="mut">À fond pendant quelques jours (week-end, trailer…) : plus de Shorts, note minimale abaissée, puis retour au normal tout seul.</p>{% endif %}
+  <form method="post" action="/boost" style="margin:6px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <input type="number" min="1" max="50" name="level" value="{{ boost.level }}" style="width:70px;min-width:0"> <span>Shorts/jour, note mini</span>
+    <input type="number" min="0" max="10" step="0.5" name="min_llm" value="{{ boost.min_llm }}" style="width:70px;min-width:0"> <span>pendant</span>
+    <input type="number" min="0.5" max="14" step="0.5" name="days" value="3" style="width:70px;min-width:0"> <span>jours</span>
+    <button name="action" value="on">{% if boost.on %}Relancer{% else %}Lancer{% endif %}</button>
+    {% if boost.on %}<button class="sec" name="action" value="off">Arrêter</button>{% endif %}
+  </form>
+
   <h4>Rythme de publication</h4>
   {% if pace.forced %}<p class="ok"><b>Forcé à {{ pace.forced }} Shorts par jour jusqu'au {{ pace.forced_until }}</b>, sans frein automatique. Ensuite, le rythme auto reprend tout seul{% if pace.on %} ({{ pace.level }}/jour){% endif %}.</p>{% endif %}
   <form method="post" action="/pace" style="margin:6px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">

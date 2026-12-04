@@ -15,7 +15,7 @@ from pathlib import Path
 
 from sqlmodel import col, select
 
-from . import db
+from . import boost, db
 from .config import get_settings
 from .models import Clip, ClipInfo, Post, Source, Video, now
 from .pipeline import engage, llm
@@ -61,9 +61,18 @@ def rescue_once() -> int:
     return n
 
 
+def base_min() -> float:
+    """Note IA plancher : celle du mode buzz s'il est en cours, sinon PUBLISH_MIN_LLM."""
+    b = boost.min_llm()
+    return get_settings().publish_min_llm if b is None else b
+
+
 def min_llm() -> float:
-    """Note IA minimum : PUBLISH_MIN_LLM, relevée par l'apprentissage si les stats montrent mieux (0 = pas de minimum)."""
+    """Note IA minimum : PUBLISH_MIN_LLM, relevée par l'apprentissage si les stats montrent mieux (0 = pas de minimum).
+    Mode buzz : sa note, sans le seuil appris."""
     from . import learning
+    if boost.min_llm() is not None:
+        return base_min()
     base = get_settings().publish_min_llm
     return max(base, float(learning.current().get("min_llm") or 0)) if base > 0 else 0.0
 
@@ -72,7 +81,7 @@ def score_bar() -> float | None:
     """Score à atteindre pour partir tout seul : celui des PUBLISH_TOP_PCT % meilleurs clips des derniers jours.
     None tant qu'il n'y a pas assez de clips pour comparer (ou seuil coupé)."""
     cfg = get_settings()
-    if cfg.publish_top_pct <= 0:
+    if cfg.publish_top_pct <= 0 or boost.active():  # mode buzz : tout clip assez bien noté part
         return None
     with db.session() as s:
         scores = s.exec(select(Clip.score).where(Clip.part <= 1, Clip.status != "failed",
@@ -98,7 +107,7 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
         return "Accroche ratée incrustée dans la vidéo (« X » au lieu du nom du streamer)"
     if not cfg.allow_parts and clip.part_count > 1:
         return "Clip en plusieurs parties (la suite n'est presque jamais vue en Shorts)"
-    floor = cfg.publish_min_llm if floor is None else floor
+    floor = base_min() if floor is None else floor
     note = info.get("llm")
     if floor > 0 and note is not None and float(note) < floor:
         return f"Note de l'IA trop basse ({_n(note)}/10, minimum {floor:g})"
@@ -124,7 +133,7 @@ def publish_block(post: Post, clip: Clip, video: Video, info: dict, keywords: st
     if post.error == FORCED:
         return ""  # relancé à la main : ton choix prime
     cfg = get_settings()
-    why = reason(clip, video, info, keywords, None, cfg.publish_min_llm)
+    why = reason(clip, video, info, keywords, None, base_min())
     if why:
         return why
     if cfg.polish and info.get("kind") != "news" and not info.get("polished"):
@@ -194,6 +203,10 @@ def run() -> dict:
     Les clips qui passent le seuil sont d'abord relus par l'IA (2e note, meilleur titre).
     Renvoie {"cancelled": n, "retitled": n, "polished": n}."""
     out = {"cancelled": 0, "retitled": 0, "polished": 0}
+    try:
+        boost.check()  # mode buzz prévu (BOOST_AUTO_UNTIL) ou terminé
+    except Exception:
+        log.exception("Mode buzz : vérification impossible")
     out["rescued"] = rescue_once()
     with db.session() as s:
         rows = s.exec(select(Post, Clip, Video).join(Clip, Clip.id == Post.clip_id)
@@ -207,7 +220,9 @@ def run() -> dict:
     recent = published_titles()
     cfg = get_settings()
     bar, floor = score_bar(), min_llm()
-    polish_left = cfg.polish_per_run if cfg.polish else 0
+    buzz = boost.active() is not None
+    polish_left = cfg.polish_per_run * (2 if buzz else 1) if cfg.polish else 0
+    max_tries = 1 if buzz else POLISH_TRIES  # mode buzz : l'IA ne répond pas → part sur sa 1re note sans attendre
     guidance = ""
     if polish_left:
         from . import learning
@@ -224,7 +239,7 @@ def run() -> dict:
             kw = keywords.get(video.source_id, "")
             # relu dès qu'il peut partir, réserve comprise : rien ne part sans la 2e note (voir publish_block)
             can_go = reason(clip, video, info, kw, bar, floor) == "" or (
-                cfg.reserve and reason(clip, video, info, kw, None, cfg.publish_min_llm) == "")
+                cfg.reserve and reason(clip, video, info, kw, None, base_min()) == "")
             if not forced and clip.id not in done_titles and can_go and polish_left > 0 \
                     and not info.get("polished"):
                 polish_left -= 1
@@ -233,7 +248,7 @@ def run() -> dict:
                     polish_left = 0  # IA indisponible : on n'insiste pas ce tour-ci
                     tries = int(info.get("polish_tries") or 0) + 1
                     info = {**info, "polish_tries": tries}
-                    if tries >= POLISH_TRIES:  # l'IA n'arrive pas à le relire : il part sur sa 1re note
+                    if tries >= max_tries:  # l'IA n'arrive pas à le relire : il part sur sa 1re note
                         info["polished"] = True
                         log.warning("Relecture IA impossible après %d essais : « %s » garde sa 1re note",
                                     tries, clip.title)
@@ -258,7 +273,7 @@ def run() -> dict:
                 why = reason(clip, video, info, kw, bar, floor)
                 p = s.get(Post, post.id)
                 if why and cfg.reserve and info.get("kind") != "news" \
-                        and reason(clip, video, info, kw, None, cfg.publish_min_llm) == "":
+                        and reason(clip, video, info, kw, None, base_min()) == "":
                     # seulement sous le seuil appris (note relevée, top %) : bon clip quand même, gardé en réserve
                     if p.error != RESERVE + why:
                         p.error = RESERVE + why

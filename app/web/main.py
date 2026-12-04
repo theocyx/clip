@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlmodel import col, func, select
 
-from .. import compile as compil, curate, db, discovery, experiments, gpu, growth, gta6, health, interact, learning, \
+from .. import boost, compile as compil, curate, db, discovery, experiments, gpu, growth, gta6, health, interact, learning, \
     notify, pace, platforms, worker
 from ..config import get_settings
 from ..models import Clip, DiscoverIgnore, Post, Source, Video, now
@@ -839,7 +839,20 @@ def _stats_page(request: Request, refreshing: bool):
         "kinds": growth.by_kind(),
         "mix": growth.mix(), "mix_on": get_settings().growth_mix, "mix_days": get_settings().mix_days,
         "compil": compil.status(), "sub_url": growth.subscribe_url(), "can_comment": youtube.can_comment(),
-        "comments_on": get_settings().first_comment, "pace": pace.status(), **interact.status()})
+        "comments_on": get_settings().first_comment, "pace": pace.status(), "boost": boost.status(),
+        **interact.status()})
+
+
+@app.post("/boost")
+def boost_settings(action: str = Form(...), days: float = Form(3), level: int = Form(20), min_llm: float = Form(7)):
+    """Mode buzz : à fond pendant D jours (N Shorts/jour, note mini abaissée), ou arrêt."""
+    if action == "on":
+        boost.start(days=days, level=max(1, min(50, level)), floor=max(0.0, min(10.0, min_llm)))
+    elif action == "off":
+        boost.stop()
+    else:
+        raise HTTPException(400, "Action inconnue")
+    return back("/stats")
 
 
 @app.post("/pace")
