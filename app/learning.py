@@ -15,7 +15,9 @@ import logging
 import math
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import timedelta
+import re
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from sqlalchemy import and_, func
@@ -72,16 +74,37 @@ def current() -> dict:
 def guidance(t: dict) -> str:
     """Texte ajouté au prompt de l'IA quand elle note un moment et écrit titre + accroche."""
     lines = []
+    goal = t.get("goal") or {}
+    if goal.get("median") is not None:
+        lines.append(f"Objectif de la chaîne : {goal['goal']} vues par Short. Aujourd'hui nos Shorts font "
+                     f"{goal['median']} vues en médiane et le meilleur {goal['best']} : on en est très loin. "
+                     "Sois beaucoup plus exigeant : un moment juste correct est un flop.")
+    if t.get("playbook"):
+        lines.append("Faits mesurés sur nos Shorts publiés (vues réelles, à respecter) :")
+        lines += [f"- {f}" for f in t["playbook"]]
     if t.get("rules"):
         lines.append("Ce qui marche sur notre chaîne (appris de nos statistiques) :")
         lines += [f"- {r}" for r in t["rules"]]
     if t.get("top"):
         lines.append("Titres / accroches de nos clips qui ont le plus marché :")
-        lines += [f"- « {c['title']} » / « {c.get('hook', '')} »" for c in t["top"][:5]]
+        lines += [f"- « {c['title']} » / « {c.get('hook', '')} »{_v(c)}" for c in t["top"][:5]]
     if t.get("flop"):
         lines.append("Et de ceux qui ont le moins marché (à ne pas imiter) :")
-        lines += [f"- « {c['title']} » / « {c.get('hook', '')} »" for c in t["flop"][:3]]
+        lines += [f"- « {c['title']} » / « {c.get('hook', '')} »{_v(c)}" for c in t["flop"][:3]]
     return "\n".join(lines)
+
+
+def _v(c: dict) -> str:
+    return f" ({c['views']} vues)" if c.get("views") is not None else ""
+
+
+def learn_since() -> datetime | None:
+    """Date avant laquelle les Shorts ne servent plus à apprendre (LEARN_SINCE, vide = tout l'historique)."""
+    raw = (get_settings().learn_since or "").strip()
+    try:
+        return datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def save_clip_info(clip_id: int, data: dict) -> None:
@@ -221,8 +244,11 @@ def _read_rows_at_age() -> dict[str, list[tuple[int, PostStat]]]:
     Les relevés sont lus en lignes simples (lecture seule, mêmes attributs) : bien plus rapide que des objets ORM."""
     cfg = get_settings()
     with db.session() as s:
-        posts = s.exec(select(Post).where(Post.status == "published", Post.published_at != None,  # noqa: E711
-                                          col(Post.platform).in_(SHORTS))).all()
+        q = select(Post).where(Post.status == "published", Post.published_at != None,  # noqa: E711
+                               col(Post.platform).in_(SHORTS))
+        if (since := learn_since()) is not None:
+            q = q.where(Post.published_at >= since)
+        posts = s.exec(q).all()
         table = PostStat.__table__
         stats = s.exec(sa_select(table).where(table.c.post_id.in_([p.id for p in posts]))).all()
     by_post: dict[int, list[PostStat]] = {}
@@ -246,7 +272,7 @@ def engagement() -> dict[int, float]:
     de la plateforme. Sert à juger les essais faits pour les interactions (question, appel à l'écran)."""
     per_clip: dict[int, list[float]] = {}
     for rows in _rows_at_age().values():
-        rows = [(cid, st) for cid, st in rows if st.views >= 20]  # trop peu de vues : taux sans valeur
+        rows = [(cid, st) for cid, st in rows if st.views >= max(20, get_settings().learn_ret_min_views)]
         if len(rows) < 3:
             continue
         rate = np.array([interaction_rate(st) for _, st in rows])
@@ -287,8 +313,21 @@ def sub_conversion() -> dict[int, float]:
     return {cid: float(r) for (cid, _), r in zip(rows, _midrank01(rate))}
 
 
+def _zn(x: np.ndarray) -> np.ndarray:
+    """Écart à la moyenne sur les valeurs mesurées ; les valeurs manquantes (nan) comptent pour la moyenne (0)."""
+    ok = np.isfinite(x)
+    out = np.zeros_like(x, dtype=float)
+    if ok.sum() >= 3:
+        out[ok] = _z(x[ok])
+    return out
+
+
 def performances() -> dict[int, float]:
-    """{clip_id: performance 0-1}, comparée aux autres clips de la même plateforme."""
+    """{clip_id: performance 0-1}, comparée aux autres clips de la même plateforme.
+
+    Les vues décident (c'est l'objectif) ; la rétention et les interactions ne comptent qu'à partir de
+    LEARN_RET_MIN_VIEWS vues : un Short à 1 vue regardé à 95 % passait avant pour un de nos meilleurs."""
+    min_v = get_settings().learn_ret_min_views
     per_clip: dict[int, list[float]] = {}
     for rows in _rows_at_age().values():
         if len(rows) < 3:
@@ -296,20 +335,32 @@ def performances() -> dict[int, float]:
         views = np.array([st.views for _, st in rows], float)
         if views.std() < 1e-9:  # toutes privées ou à 0 vue : rien à apprendre
             continue
-        eng = np.array([interaction_rate(st) for _, st in rows])
-        ret = np.array([st.avg_view_pct if st.avg_view_pct is not None else np.nan for _, st in rows])
-        score = 0.6 * _z(np.log1p(views)) + 0.25 * _z(eng)
-        if np.isfinite(ret).sum() >= 3:  # la rétention décide de la diffusion des Shorts : elle compte autant
-            score = 0.45 * _z(np.log1p(views)) + 0.2 * _z(eng) + 0.35 * np.nan_to_num(
-                _z(np.where(np.isfinite(ret), ret, np.nanmean(ret))))
+        enough = views >= min_v
+        eng = np.where(enough, [interaction_rate(st) for _, st in rows], np.nan)
+        ret = np.array([st.avg_view_pct if st.avg_view_pct is not None and ok else np.nan
+                        for (_, st), ok in zip(rows, enough)], float)
+        zv = _z(np.log1p(views))
+        score = 0.8 * zv + 0.2 * _zn(eng)
+        if np.isfinite(ret).sum() >= 3:  # la rétention décide de la diffusion des Shorts
+            score = 0.6 * zv + 0.15 * _zn(eng) + 0.25 * _zn(ret)
         subs = np.array([st.subs if st.subs is not None else np.nan for _, st in rows], float)
         if np.isfinite(subs).sum() >= 3 and np.nansum(subs) >= 3:
             # abonnés gagnés pour 1000 vues : ce qui fait grandir la chaîne (le but), pas seulement les vues
-            rate = np.where(np.isfinite(subs), subs, 0) / np.maximum(views, 1)
-            score = 0.85 * score + 0.15 * _z(rate)
+            rate = np.where(np.isfinite(subs) & enough, subs / np.maximum(views, 1), np.nan)
+            score = 0.85 * score + 0.15 * _zn(rate)
         for (cid, _), r in zip(rows, _rank01(score)):
             per_clip.setdefault(cid, []).append(float(r))
     return {cid: sum(v) / len(v) for cid, v in per_clip.items()}
+
+
+def views_at_age() -> dict[int, int]:
+    """{clip_id: vues à LEARN_AGE_HOURS} (YouTube en priorité, sinon la plateforme qui en a le plus)."""
+    out: dict[int, int] = {}
+    for platform in ("tiktok", "youtube"):  # YouTube en dernier : il remplace TikTok
+        for cid, st in _rows_at_age().get(platform, []):
+            if platform == "youtube" or st.views > out.get(cid, -1):
+                out[cid] = st.views
+    return out
 
 
 def hook_scores(perf: dict[int, float] | None = None) -> dict[int, float]:
@@ -318,7 +369,8 @@ def hook_scores(perf: dict[int, float] | None = None) -> dict[int, float]:
     autres Shorts de la plateforme. Sans rétention mesurée (TikTok, < 3 Shorts), la performance générale."""
     per_clip: dict[int, list[float]] = {}
     for rows in _rows_at_age().values():
-        rows = [(cid, st) for cid, st in rows if st.avg_view_pct is not None and st.views >= 20]
+        rows = [(cid, st) for cid, st in rows if st.avg_view_pct is not None
+                and st.views >= max(20, get_settings().learn_ret_min_views)]
         if len(rows) < 3:
             continue
         ret = np.array([st.avg_view_pct for _, st in rows], float)
@@ -344,6 +396,12 @@ def _clip_rows(perf: dict[int, float]) -> list[dict]:
         videos = {v.id: v for v in s.exec(select(Video).where(
             col(Video.id).in_([c.video_id for c in clips.values()]))).all()}
         sources = {x.id: x.name for x in s.exec(select(Source)).all()}
+        published = {}
+        for p in s.exec(select(Post).where(col(Post.clip_id).in_(list(perf)), Post.published_at != None)  # noqa: E711
+                        .order_by(col(Post.published_at))).all():
+            published.setdefault(p.clip_id, p.published_at)
+    views = views_at_age()
+    tz = ZoneInfo(get_settings().timezone)
     rows = []
     for cid, p in perf.items():
         c = clips.get(cid)
@@ -353,9 +411,112 @@ def _clip_rows(perf: dict[int, float]) -> list[dict]:
         if info.get("kind") in ("news", "compil"):  # actus / compilations : rien à apprendre sur le montage
             continue
         v = videos.get(c.video_id)
-        rows.append({**info, "clip_id": cid, "perf": p, "title": info.get("title") or c.title,
-                     "duration": c.end - c.start, "source": sources.get(v.source_id, "") if v else ""})
+        at = published.get(cid)
+        rows.append({**info, "clip_id": cid, "perf": p, "title": c.title or info.get("title") or "",
+                     "duration": c.end - c.start, "source": sources.get(v.source_id, "") if v else "",
+                     "views": views.get(cid),
+                     "hour": at.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).hour if at else None})
     return rows
+
+
+# ---------- Flops vs succès : faits mesurés en vues réelles ----------
+
+def _med(vals) -> int:
+    return int(round(float(np.median(vals))))
+
+
+def _compare(name: str, groups: dict[str, list[int]], overall: int, min_n: int = 3, ratio: float = 1.5) -> str:
+    """« Nom : meilleur groupe → X vues en médiane (n) ; pire → Y (n) » quand l'écart est net, sinon ""."""
+    stats = sorted(((_med(v), k, len(v)) for k, v in groups.items() if len(v) >= min_n), reverse=True)
+    if len(stats) < 2:
+        return ""
+    (hi, k_hi, n_hi), (lo, k_lo, n_lo) = stats[0], stats[-1]
+    if hi < ratio * max(lo, 1) or hi < overall:
+        return ""
+    return (f"{name} : {k_hi} → {hi} vues en médiane ({n_hi} Shorts), à privilégier ; "
+            f"{k_lo} → {lo} ({n_lo}), à éviter.")
+
+
+def _streamers(groups: dict[str, list[int]], overall: int, min_n: int = 3) -> str:
+    """Streamers dont les Shorts font nettement plus (≥ 1,4× la médiane) et nettement moins (≤ 0,5×) de vues."""
+    stats = sorted(((_med(v), k, len(v)) for k, v in groups.items() if len(v) >= min_n), reverse=True)
+    good = [f"{k} ({m} vues, {n} Shorts)" for m, k, n in stats if m >= 1.4 * overall][:4]
+    bad = [f"{k} ({m} vues, {n} Shorts)" for m, k, n in stats if m <= 0.5 * overall][-4:]
+    if not good and not bad:
+        return ""
+    parts = [f"à privilégier : {', '.join(good)}"] if good else []
+    parts += [f"à éviter : {', '.join(bad)}"] if bad else []
+    return f"Streamers (médiane de la chaîne {overall} vues) : " + " ; ".join(parts) + "."
+
+
+def _dur_label(d: float) -> str:
+    return "moins de 30 s" if d < 30 else "30-45 s" if d < 45 else "45-60 s" if d < 60 else "60 s et plus"
+
+
+def _hour_label(h: int) -> str:
+    return "la nuit (0-6 h)" if h < 7 else "le matin (7-11 h)" if h < 12 else \
+        "l'après-midi (12-17 h)" if h < 18 else "le soir (18-23 h)"
+
+
+def _llm_label(x: float) -> str:
+    return "notés 7 et plus par l'IA" if x >= 7 else "notés 6 à 7" if x >= 6 else "notés moins de 6"
+
+
+GTA_START = re.compile(r"^\s*gta\s*(6|vi)\b", re.I)
+
+
+def playbook(rows: list[dict]) -> tuple[list[str], dict]:
+    """Compare les Shorts qui ont marché et ceux qui ont floppé sur leurs VUES réelles (pas un score relatif) :
+    streamer, durée, mise en page, style de titre, accroche, note de l'IA, heure. Renvoie (faits en clair, objectif).
+    Ces faits vont dans le prompt de l'IA (choix des moments, titres) et sur la page Stats."""
+    cfg = get_settings()
+    rows = [r for r in rows if r.get("views") is not None]
+    if len(rows) < cfg.learn_min_clips:
+        return [], {}
+    views = [r["views"] for r in rows]
+    overall = _med(views)
+    goal = {"goal": cfg.view_goal, "median": overall, "best": int(max(views)),
+            "over_goal": sum(v >= cfg.view_goal for v in views), "n": len(rows)}
+
+    def groups(key) -> dict[str, list[int]]:
+        out: dict[str, list[int]] = {}
+        for r in rows:
+            k = key(r)
+            if k:
+                out.setdefault(k, []).append(r["views"])
+        return out
+
+    exp = lambda r, k: (r.get("exp") or {}).get(k) if isinstance(r.get("exp"), dict) else None  # noqa: E731
+    facts = [
+        _streamers(groups(lambda r: r.get("source")), overall),
+        _compare("Durée", groups(lambda r: _dur_label(r["duration"])), overall),
+        _compare("Mise en page", groups(lambda r: {"split": "facecam + jeu (split)", "classic": "jeu seul (classique)"}
+                                       .get(r.get("layout"))), overall, ratio=1.3),
+        _compare("Style de titre", groups(lambda r: exp(r, "title")), overall, ratio=1.3),
+        _compare("Titre", groups(lambda r: "qui commence par « GTA 6 »" if GTA_START.match(r.get("title") or "")
+                                 else "sans « GTA 6 » au début"), overall, ratio=1.3),
+        _compare("Accroche des 2 premières secondes", groups(lambda r: exp(r, "opening")), overall, ratio=1.3),
+        _compare("Note de l'IA", groups(lambda r: _llm_label(float(r["llm"])) if r.get("llm") is not None else None),
+                 overall),
+        _compare("Heure de publication", groups(lambda r: _hour_label(r["hour"]) if r.get("hour") is not None
+                                                else None), overall),
+    ]
+    return [f for f in facts if f], goal
+
+
+DUR_RE = re.compile(r"(\d{1,3})\s*(?:-|à)?\s*(\d{1,3})?\s*(?:s\b|sec)", re.I)
+
+
+def checked_rules(rules: list[str], facts: list[str]) -> list[str]:
+    """Écarte les règles de l'IA qui citent une durée absente des faits mesurés (le 05/12 elle avait inventé
+    « les mieux reçus font 15-20 s » alors qu'aucun Short publié n'était aussi court)."""
+    known = " ".join(facts)
+    out = []
+    for r in rules:
+        nums = [n for m in DUR_RE.finditer(r) for n in m.groups() if n]
+        if all(re.search(rf"\b{n}\b", known) for n in nums):
+            out.append(r)
+    return out
 
 
 def _pct(x: float) -> str:
@@ -447,8 +608,8 @@ def learn(force: bool = False) -> dict:
     by_src: dict[str, list[float]] = {}
     for r in rows:
         if r["source"]:
-            by_src.setdefault(r["source"], []).append(r["perf"])
-    ranked = sorted(((np.mean(v), k) for k, v in by_src.items() if len(v) >= 3), reverse=True)
+            by_src.setdefault(r["source"], []).append(r["views"] if r.get("views") is not None else r["perf"])
+    ranked = sorted(((np.median(v), k) for k, v in by_src.items() if len(v) >= 3), reverse=True)
     if len(ranked) >= 2:
         insights.append(f"Meilleure source : {ranked[0][1]} ; la moins bonne : {ranked[-1][1]}.")
 
@@ -478,12 +639,21 @@ def learn(force: bool = False) -> dict:
         log.exception("Bilan des essais de montage impossible")
 
     # 10. Exemples + règles écrites par l'IA locale
+    facts, goal = playbook(rows)
+    out["playbook"], out["goal"] = facts, goal
+    insights += facts
     ordered = sorted(rows, key=lambda r: -r["perf"])
     pick = lambda r: {"title": r["title"], "hook": r.get("hook", ""), "text": r.get("text", ""),  # noqa: E731
-                      "perf": round(r["perf"], 2)}
-    out["top"] = [pick(r) for r in ordered[:5]]
-    out["flop"] = [pick(r) for r in ordered[-3:][::-1]] if n >= 8 else []
-    out["rules"] = llm.analyze(out["top"], out["flop"]) or prev.get("rules", [])
+                      "perf": round(r["perf"], 2), "views": r.get("views")}
+    # exemples = les vrais succès et les vrais flops en vues (avant : un Short à 1 vue passait pour un des meilleurs)
+    seen = [r for r in rows if r.get("views") is not None]
+    hits = sorted((r for r in seen if r["views"] >= cfg.top_min_views), key=lambda r: -r["views"])
+    top = hits[:5] if len(hits) >= 3 else ordered[:5]
+    out["top"] = [pick(r) for r in top]
+    flops = sorted(seen, key=lambda r: r["views"])[:3] if len(seen) >= 8 else ordered[-3:][::-1]
+    out["flop"] = [pick(r) for r in flops] if n >= 8 else []
+    rules = llm.analyze(out["top"], out["flop"], facts=facts)
+    out["rules"] = checked_rules(rules, facts) if rules else checked_rules(prev.get("rules", []), facts)
     out["insights"] = insights
 
     with db.session() as s:

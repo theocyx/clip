@@ -183,25 +183,33 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     return None
 
 
-ANALYZE = """Tu es un expert des clips TikTok / YouTube Shorts francophones.
-Voici les clips de notre chaîne qui ont LE MIEUX marché (titre, accroche, début de la transcription) :
+ANALYZE = """Tu es un expert des clips TikTok / YouTube Shorts francophones sur GTA.
+Notre objectif : {goal} vues par Short. Nos meilleurs en sont encore loin : il faut faire beaucoup mieux.
+Voici les Shorts de notre chaîne qui ont LE PLUS de vues (titre, accroche, vues, début de la transcription) :
 {top}
 
-Et ceux qui ont LE MOINS marché :
+Et ceux qui ont floppé :
 {flop}
-
-Compare-les. Qu'est-ce qui fait la différence (type de moment, humour, tension, accroche, titre, longueur) ?
+{facts}
+Compare-les. Qu'est-ce qui fait la différence (streamer, type de moment, humour, tension, accroche, titre) ?
+N'invente aucun chiffre (durée, vues, heure) qui n'est pas écrit ci-dessus. Chaque règle doit dire quoi faire.
 Réponds UNIQUEMENT en JSON : {{"rules": ["<règle courte et concrète>", "..."]}} avec 3 à 5 règles en français."""
 
 
-def analyze(top: list[dict], flop: list[dict]) -> list[str]:
-    """Demande à l'IA locale ce qui distingue les clips qui marchent. Liste vide si indisponible."""
+def analyze(top: list[dict], flop: list[dict], facts: list[str] | None = None) -> list[str]:
+    """Demande à l'IA locale ce qui distingue les clips qui marchent. Liste vide si indisponible.
+    facts : faits mesurés (vues par streamer, durée…) qu'elle ne doit pas contredire."""
     if provider() != "ollama":
         return []
+    views = lambda c: f" ({c['views']} vues)" if c.get("views") is not None else ""  # noqa: E731
     fmt = lambda items: "\n".join(  # noqa: E731
-        f"- « {c.get('title', '')} » / accroche « {c.get('hook', '')} » : {c.get('text', '')[:300]}" for c in items)
+        f"- « {c.get('title', '')} »{views(c)} / accroche « {c.get('hook', '')} » : {c.get('text', '')[:300]}"
+        for c in items)
+    extra = ("\nFaits mesurés sur tous nos Shorts (vrais, à respecter) :\n" + "\n".join(f"- {f}" for f in facts)
+             + "\n") if facts else ""
     try:
-        content = _ask_ollama(ANALYZE.format(top=fmt(top), flop=fmt(flop)))
+        content = _ask_ollama(ANALYZE.format(top=fmt(top), flop=fmt(flop), facts=extra,
+                                             goal=get_settings().view_goal))
         m = re.search(r"\{.*\}", content or "", re.S)
         rules = json.loads(m.group(0)).get("rules", []) if m else []
         return [str(r).strip()[:200] for r in rules if str(r).strip()][:5]

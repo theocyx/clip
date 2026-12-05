@@ -740,6 +740,8 @@ def rank(clip: Clip, video: Video, at: datetime | None = None, boosts: dict | No
     (avant, le score était divisé par 2 toutes les 3 h et la file publiait le plus récent, même médiocre)."""
     kind = growth.kind_of_key(video.key)
     boost = (boosts.get(kind, 1.0) if boosts is not None else growth.boost(kind))
+    if kind == "clip":  # streamers dont les Shorts font vraiment des vues : passent devant
+        boost *= growth.source_factor(video.source_id)
     if not gta6.active():
         return clip.score * boost
     cfg = get_settings()

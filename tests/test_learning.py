@@ -41,7 +41,7 @@ def test_spearman():
 
 def test_learns_from_stats(monkeypatch):
     seed()
-    monkeypatch.setattr(llm, "analyze", lambda top, flop: ["Miser sur les cris"])
+    monkeypatch.setattr(llm, "analyze", lambda top, flop, facts=None: ["Miser sur les cris"])
     res = learning.learn()
     assert res["learned"], res
     t = learning.current()

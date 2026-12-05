@@ -327,6 +327,12 @@ class Settings(BaseSettings):
     learn_min_clips: int = 10  # nombre de clips mesurés avant de modifier quoi que ce soit
     learn_age_hours: float = 72  # âge auquel on compare les clips entre eux
     review_age_hours: float = 24  # chaque Short est analysé (et signalé) une fois cet âge atteint
+    # Apprentissage « flops vs succès » (05/12) : les Shorts d'avant cette date (chaîne neuve, ~10 vues chacun)
+    # faussaient tout ; la rétention d'un Short à quelques vues ne veut rien dire ; l'objectif est en vues absolues
+    learn_since: str = "2026-11-23"
+    learn_ret_min_views: int = 50  # rétention / interactions comptées seulement à partir de N vues
+    view_goal: int = 10000  # vues visées par Short (nos meilleurs en font ~1 000-3 500 : tout reste à gagner)
+    top_min_views: int = 300  # un « meilleur clip » montré en exemple à l'IA a au moins N vues
     burst_minutes: float = 20  # Short publié moins de N min après le précédent : « rafale », écarté de l'apprentissage
     explore: float = 0.15  # part des clips qui testent l'autre choix appris (teaser)
     # variation aléatoire de la durée visée (±30 % : de ~32 à ~58 s autour de 45 s) pour mesurer ce qui marche
