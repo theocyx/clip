@@ -296,12 +296,39 @@ def compute_source_scores(perf: dict[int, float] | None = None) -> dict[str, dic
         rows = s.exec(select(Clip.id, Video.source_id).join(Video, Video.id == Clip.video_id)
                       .where(col(Clip.id).in_(list(perf)))).all()
         names = {x.id: x.name for x in s.exec(select(Source)).all()}
+    views = learning.views_at_age()
     by: dict[int, list[float]] = {}
+    seen: dict[int, list[int]] = {}
     for cid, sid in rows:
         if sid:
             by.setdefault(sid, []).append(perf[cid])
-    return {str(sid): {"name": names.get(sid, ""), "perf": round(float(np.mean(v)), 3), "n": len(v)}
-            for sid, v in by.items()}
+            if cid in views:
+                seen.setdefault(sid, []).append(views[cid])
+    every = [v for vs in seen.values() for v in vs]
+    overall = float(np.median(every)) if every else 0.0
+    out = {}
+    for sid, v in by.items():
+        entry = {"name": names.get(sid, ""), "perf": round(float(np.mean(v)), 3), "n": len(v)}
+        vs = seen.get(sid, [])
+        if vs:
+            entry["views"] = int(np.median(vs))
+            if len(vs) >= 3 and overall > 0:
+                # streamer dont les Shorts font 2× plus de vues que la médiane → ×1,4 dans la file (borné 0,6-1,6)
+                entry["factor"] = round(float(np.clip((max(entry["views"], 1) / overall) ** 0.5, 0.6, 1.6)), 2)
+        out[str(sid)] = entry
+    return out
+
+
+def source_factor(source_id: int | None) -> float:
+    """Poids d'un streamer dans la file d'envoi, d'après les vues réelles de ses Shorts (1 = pas assez mesuré).
+    Le 05/12 : Michou ~1 000 vues en médiane, Scok / WankilStudio ~135 pour une médiane de ~380."""
+    if not source_id or not get_settings().source_priority:
+        return 1.0
+    sc = _load(SOURCES_KEY, {}).get(str(source_id)) or {}
+    try:
+        return float(sc.get("factor", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def source_tier(source_id: int | None) -> int:
