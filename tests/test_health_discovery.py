@@ -242,3 +242,31 @@ def test_toggle():
     assert not discovery.enabled()
     discovery.set_enabled(True)
     assert discovery.enabled()
+
+
+def test_full_cap_rotates_inactive(monkeypatch, sent, clean_sources):
+    from datetime import timedelta
+    from app.models import now
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "discover_per_run", 4)
+    monkeypatch.setattr(cfg, "discover_max_sources", 2)
+    monkeypatch.setattr(cfg, "discover_min_viewers", 100)
+    with db.session() as s:
+        s.add(Source(name="vieux", platform="twitch", url="https://www.twitch.tv/vieux", auto=True,
+                     last_seen=now() - timedelta(days=3)))
+        s.add(Source(name="actif", platform="twitch", url="https://www.twitch.tv/actif", auto=True,
+                     last_seen=now() - timedelta(hours=5)))
+        s.commit()
+    st = discovery.run([cand("frais", 2000)])
+    assert st["added"] == ["frais"] and st["removed"] == ["vieux"]
+    with db.session() as s:
+        names = {a.name for a in s.exec(select(Source).where(Source.auto == True)).all()}  # noqa: E712
+    assert names == {"actif", "frais"}
+
+
+def test_discover_new_env_names(monkeypatch):
+    from app.config import Settings
+    monkeypatch.setenv("DISCOVER_MAX_SOURCES", "10")  # ancien nom recopié de .env.example : ignoré
+    monkeypatch.setenv("DISCOVER_ADD_PER_RUN", "6")
+    st = Settings(_env_file=None)
+    assert st.discover_max_sources == 30 and st.discover_per_run == 6 and st.discover_min_viewers == 80

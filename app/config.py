@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -290,10 +291,13 @@ class Settings(BaseSettings):
     discover: bool = True
     discover_games: str = "Grand Theft Auto VI,Grand Theft Auto V"  # catégories Twitch
     discover_youtube: bool = True
-    discover_youtube_queries: str = "gta 6 fr,gta rp fr"  # recherches de lives YouTube
-    discover_min_viewers: int = 150  # spectateurs minimum pour être ajouté
-    discover_max_sources: int = 10  # plafond de chaînes ajoutées automatiquement (CPU)
-    discover_per_run: int = 2  # ajouts max par recherche
+    # recherches de lives YouTube
+    discover_youtube_queries: str = "gta 6 fr,gta rp fr,gta 6 live fr,gta 5 rp fr,gta online fr"
+    # Noms .env nouveaux (DISCOVER_LIMIT…) : les anciens DISCOVER_MAX_SOURCES=10 / PER_RUN=2 / MIN_VIEWERS=150
+    # recopiés de .env.example sur le serveur ne bloquent plus la hausse.
+    discover_min_viewers: int = Field(80, validation_alias=AliasChoices("DISCOVER_VIEWERS_MIN"))
+    discover_max_sources: int = Field(30, validation_alias=AliasChoices("DISCOVER_LIMIT"))  # chaînes auto max
+    discover_per_run: int = Field(4, validation_alias=AliasChoices("DISCOVER_ADD_PER_RUN"))  # ajouts par recherche
     discover_interval_minutes: int = 30  # 10 min max pendant le mode GTA 6
     discover_expire_days: int = 7  # chaîne auto retirée si plus vue en live GTA depuis N jours (0 = jamais)
 
