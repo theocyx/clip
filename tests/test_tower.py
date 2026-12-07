@@ -64,7 +64,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self._send({"models": [{"name": "qwen2.5:14b"}]})
+        self._send({"models": [{"name": "qwen3.5:9b"}]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -139,7 +139,7 @@ def test_tower_transcribes_and_answers_ai(setup, tmp_path):
     try:
         st = gpu.status()
         caps = {k: v for k, v in st["caps"].items() if k != "render"}
-        assert st["name"] == "TOUR-TEST" and caps == {"transcribe": "large-v3-q5_0", "llm": "qwen2.5:14b", "beat": 1}
+        assert st["name"] == "TOUR-TEST" and caps == {"transcribe": "large-v3-q5_0", "llm": "qwen3.5:9b", "beat": 1}
         wav = make_wav(tmp_path / "audio.wav", 150)
         seen = []
         segs = transcribe.transcribe(wav, tmp_path / "transcript.json", 150, seen.append)
@@ -156,7 +156,7 @@ def test_tower_transcribes_and_answers_ai(setup, tmp_path):
         assert llm.provider() == "ollama"
         out = llm.rate("il saute du pont en voiture", "GTA 6 RP")
         assert out and out[0] == 8.1 and out[1] == "grosse IA"
-        assert FakeOllama.asked[-1]["model"] == "qwen2.5:14b" and FakeOllama.asked[-1]["format"] == "json"
+        assert FakeOllama.asked[-1]["model"] == "qwen3.5:9b" and FakeOllama.asked[-1]["format"] == "json"
         summary = gpu.summary()
         assert summary["online"] and summary["transcribed_24h"] >= 1 and summary["done_24h"] >= 2
     finally:
@@ -482,3 +482,21 @@ def test_tower_ai_off_by_default_and_from_the_dashboard(monkeypatch):
     t.poll()  # activé dans l'interface
     t.poll()
     assert sent[-1]["caps"].get("llm") == "qwen2.5:14b" and calls["stop"] == 1
+
+
+def test_run_llm_sans_reflexion(monkeypatch):
+    """Qwen 3.5 réfléchit par défaut : la tour envoie think=false, et redemande sans si le modèle refuse l'option."""
+    import io
+    import urllib.error
+    sent = []
+
+    def fake_open(req, timeout=0):
+        body = json.loads(req.data)
+        sent.append(body)
+        if len(sent) == 1:
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(b'{"error":"does not support thinking"}'))
+        return io.BytesIO(json.dumps({"response": "{}"}).encode())
+
+    monkeypatch.setattr(tower.urllib.request, "urlopen", fake_open)
+    out = tower.run_llm({"llm_model": "qwen2.5:14b", "ollama_url": "http://x"}, {"prompt": "p", "json": True})
+    assert out == {"response": "{}"} and sent[0]["think"] is False and "think" not in sent[1]

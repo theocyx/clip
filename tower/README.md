@@ -5,7 +5,7 @@ Le serveur garde tout le reste (lives, file, publication). Quand ta tour Windows
 | Calcul | Sur le serveur | Sur la tour (RX 6700 XT, 12 Go) |
 |---|---|---|
 | Transcription | Whisper small, processeur | **Whisper large-v3**, carte graphique (Vulkan) |
-| IA (notes, titres, accroches, scripts d'actu) | qwen2.5:3b | **qwen2.5:14b** |
+| IA (notes, titres, accroches, scripts d'actu) | qwen3.5:4b (notes : qwen3.5:9b) | **qwen3.5:9b** |
 
 Tour éteinte, en veille ou plantée : le serveur s'en rend compte en une minute et termine lui-même, à partir de là
 où la tour s'était arrêtée. Les clips GTA 6 ne sont jamais bloqués.
@@ -36,9 +36,12 @@ graphique utilisée.
 La tour démarre ensuite toute seule à chaque ouverture de session, en fond, sans fenêtre. L'état est affiché sur le
 tableau de bord du site (🎮 Tour gaming).
 
-L'IA de la tour (Ollama, qwen2.5:14b) se règle sur le tableau de bord : 🎮 Tour gaming → IA de la tour
+L'IA de la tour (Ollama, qwen3.5:9b) se règle sur le tableau de bord : 🎮 Tour gaming → IA de la tour
 **Activer / Désactiver** (désactivée par défaut). Désactivée, la tour arrête Ollama (et llama-server) dans la minute
-et ne le relance jamais ; c'est l'IA du serveur (7b) qui répond. Activée, la tour lance Ollama elle-même.
+et ne le relance jamais ; c'est l'IA du serveur (qwen3.5:9b) qui répond. Activée, la tour lance Ollama elle-même.
+
+Essai possible d'un modèle plus fort qui tient aussi dans 12 Go : `bonsai-2:27b` (27B compressé, 8,3 Go, non testé
+en Vulkan sur AMD) : `ollama pull bonsai-2:27b` puis `"llm_model": "bonsai-2:27b"` dans `config.json` de la tour.
 
 ## « Une fois par jour »
 
