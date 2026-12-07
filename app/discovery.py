@@ -1,7 +1,7 @@
 """Découverte automatique des streamers français qui font du GTA (Twitch par catégorie, YouTube en live).
 
 Les chaînes trouvées sont ajoutées dans « Sources » (marquées « auto »), avec le filtre de titre GTA
-et sans les rediffusions, pour ménager le CPU. Le nombre de chaînes auto est plafonné ; celles qui ne
+et sans les rediffusions, pour ménager le CPU. Le nombre de chaînes auto est plafonné (30) ; celles qui ne
 font plus de GTA depuis DISCOVER_EXPIRE_DAYS jours sont retirées ; celles que tu supprimes ne sont
 plus jamais rajoutées."""
 from __future__ import annotations
@@ -145,9 +145,12 @@ def ignore(url: str) -> None:
             s.commit()
 
 
-def prune(s) -> list[str]:
+FULL_EXPIRE_DAYS = 2  # plafond atteint : place faite aux nouvelles en retirant celles absentes depuis 2 jours
+
+
+def prune(s, days: float | None = None) -> list[str]:
     """Retire les chaînes auto qui n'ont plus fait de GTA en live depuis N jours (sauf traitement en cours)."""
-    days = get_settings().discover_expire_days
+    days = get_settings().discover_expire_days if days is None else days
     if days <= 0:
         return []
     limit = now() - timedelta(days=days)
@@ -182,6 +185,15 @@ def run(found: list[dict] | None = None) -> dict:
                 seen += 1
         removed = prune(s)
         n_auto = len(s.exec(select(Source).where(Source.auto == True)).all())  # noqa: E712
+        if n_auto >= cfg.discover_max_sources > 0 and any(
+                key_of(c["url"]) not in followed and key_of(c["url"]) not in ignored
+                and c["viewers"] >= cfg.discover_min_viewers for c in found):
+            gone = prune(s, FULL_EXPIRE_DAYS)  # rotation : les inactives laissent la place aux lives actuels
+            removed += gone
+            if gone:
+                s.flush()
+                followed = {key_of(x.url): x for x in s.exec(select(Source)).all()}
+            n_auto -= len(gone)
         room = min(cfg.discover_per_run, max(0, cfg.discover_max_sources - n_auto))
         for c in found:
             if len(added) >= room:
