@@ -81,3 +81,30 @@ def test_tower_starts_ollama_when_it_is_not_running(monkeypatch):
     assert state["started"] == [["ollama.exe", "serve"]]
     assert tower.start_ollama(cfg)  # déjà lancé : rien de plus
     assert len(state["started"]) == 1
+
+
+def test_ask_ollama_sans_reflexion(monkeypatch):
+    """think=false envoyé au serveur ; un modèle qui refuse l'option est redemandé sans."""
+    from app.config import get_settings
+    from app.pipeline import llm
+    monkeypatch.setattr(get_settings(), "gpu_llm", False, raising=False)
+    monkeypatch.setattr(get_settings(), "ollama_url", "http://x")
+    sent = []
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, "does not support thinking" if code == 400 else ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"response": "ok"}
+
+    def post(url, json=None, timeout=0):
+        sent.append(dict(json))
+        return R(400 if len(sent) == 1 else 200)
+
+    monkeypatch.setattr(llm.httpx, "post", post)
+    assert llm._ask_ollama("p") == "ok"
+    assert sent[0]["think"] is False and "think" not in sent[1]

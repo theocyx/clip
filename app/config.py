@@ -36,10 +36,10 @@ class Settings(BaseSettings):
 
     # IA locale (Ollama) pour classer les moments et écrire les titres. Vide = désactivé.
     ollama_url: str = "http://ollama:11434"
-    ollama_model: str = "qwen2.5:3b"
+    ollama_model: str = "qwen3.5:4b"  # 07/12 : Qwen 3.5, bien meilleur que qwen2.5 à taille égale
     # Modèle du serveur qui note les moments (et les relit) quand la tour gaming n'a pas son IA : le 3b mettait 6,4
     # presque partout (02/12 : 140 moments sur 142 sous 7). Plus lent mais bien plus juste. Vide = OLLAMA_MODEL.
-    ollama_rate_model: str = "qwen2.5:7b"
+    ollama_rate_model: str = "qwen3.5:9b"
     # Signaux objectifs ajoutés à la note de l'IA (sur 10) : rafale du chat Twitch et pic de son (cris, rires).
     # Un moment où le chat explose passe le seuil même si l'IA hésite. 0 = coupé.
     chat_note_bonus: float = 1.0  # bonus max pour une rafale du chat (écart-type ≥ 4 au-dessus de l'habitude)
@@ -226,7 +226,7 @@ class Settings(BaseSettings):
     news_target_seconds: float = 70  # durée visée de la voix off d'une actu (secondes)
     news_min_seconds: float = 60  # plus court : script rallongé, sinon sujet écarté
     news_script_steps: bool = True  # écriture en 3 étapes : faits dans l'ordre → récit libre → mise en forme
-    news_writer_model: str = "qwen2.5:7b"  # modèle plus fort pour écrire le récit (vide = le modèle habituel)
+    news_writer_model: str = "qwen3.5:9b"  # modèle plus fort pour écrire le récit (vide = le modèle habituel)
     news_llm_timeout: float = 1200  # s : l'IA est partagée avec l'analyse des clips, la réponse peut attendre
     # voix : edge (voix neuronale Microsoft gratuite, sans clé, très naturelle) ou piper (100 % locale, plus robotique)
     news_tts: str = "edge"

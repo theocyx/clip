@@ -3,7 +3,7 @@
 Tourne en fond sous Windows (lancé à l'ouverture de session par install.ps1). Toutes les 3 s il demande au serveur
 s'il y a du travail :
 - transcription : Whisper large-v3 (whisper.cpp, carte graphique via Vulkan) ;
-- question à l'IA : Ollama avec un modèle plus gros que celui du serveur (qwen2.5:14b par défaut) ;
+- question à l'IA : Ollama avec un modèle plus gros que celui du serveur (qwen3.5:9b par défaut) ;
 - montage des Shorts en qualité maximale (60 images/s, x264 lent et fin, son 320 kb/s).
 
 Si ce PC s'éteint ou se met en veille au milieu d'un calcul, le serveur s'en rend compte et termine lui-même.
@@ -47,7 +47,7 @@ DEFAULTS = {
     "ffmpeg": "ffmpeg",
     "threads": 4,
     "ollama_url": "http://localhost:11434",
-    "llm_model": "qwen2.5:14b",
+    "llm_model": "qwen3.5:9b",  # tient en entier dans 12 Go ; essai possible : bonsai-2:27b (8,3 Go)
     "poll_seconds": 3,
     "chunk_seconds": 600,
     # montage : "libx264" (meilleure image, processeur) ou "h264_amf" (carte graphique AMD, plus rapide)
@@ -221,13 +221,23 @@ def render_encoder(cfg: dict) -> str:
 
 def run_llm(cfg: dict, payload: dict) -> dict:
     body = {"model": cfg["llm_model"], "prompt": payload["prompt"], "stream": False,
-            "options": payload.get("options") or {}, "keep_alive": "30m"}
+            "options": payload.get("options") or {}, "keep_alive": "30m", "think": False}
     if payload.get("json"):
         body["format"] = "json"
+    try:
+        return {"response": _generate(cfg, body, payload)}
+    except urllib.error.HTTPError as e:
+        if e.code != 400 or "think" not in e.read().decode(errors="replace"):
+            raise
+        body.pop("think")  # ancien modèle qui refuse l'option : on redemande sans
+        return {"response": _generate(cfg, body, payload)}
+
+
+def _generate(cfg: dict, body: dict, payload: dict) -> str:
     req = urllib.request.Request(cfg["ollama_url"].rstrip("/") + "/api/generate", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=float(payload.get("timeout") or 600)) as r:
-        return {"response": json.loads(r.read())["response"]}
+        return json.loads(r.read())["response"]
 
 
 def unload_llm(cfg: dict) -> None:
