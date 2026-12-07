@@ -264,8 +264,85 @@ def upload(path: str, title: str, cover_ms: int = 1000) -> str:
     return publish_id
 
 
+def _num(x) -> int:
+    try:
+        return int(x or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _zernio_metrics(a: dict) -> dict:
+    return {"views": _num(a.get("views") or a.get("impressions")), "likes": _num(a.get("likes")),
+            "comments": _num(a.get("comments")), "shares": _num(a.get("shares"))}
+
+
+def zernio_stats(ids: list[str], days: int = 60, pages: int = 10) -> dict[str, dict]:
+    """Vues, likes, commentaires, partages des vidéos TikTok publiées par Zernio (GET /analytics, une liste par
+    page plutôt qu'un appel par vidéo). `ids` : identifiants TikTok ou Zernio enregistrés à l'envoi."""
+    from datetime import date, timedelta
+
+    want, out = set(ids), {}
+    if not want:
+        return out
+    params = {"platform": "tiktok", "limit": 100, "fromDate": (date.today() - timedelta(days=days)).isoformat(),
+              "toDate": date.today().isoformat()}
+    if get_settings().zernio_account_id:
+        params["accountId"] = get_settings().zernio_account_id
+    with httpx.Client(timeout=60) as http:
+        for page in range(1, pages + 1):
+            r = http.get(f"{ZERNIO}/analytics", headers=_zernio_headers(), params={**params, "page": page})
+            if r.status_code == 402:
+                raise RuntimeError("Zernio : l'option Analytics n'est pas incluse dans l'abonnement")
+            if r.status_code >= 400:
+                raise RuntimeError(f"Zernio stats : HTTP {r.status_code} {r.text[:200]}")
+            data = r.json()
+            if data.get("hasAnalyticsAccess") is False:
+                raise RuntimeError("Zernio : l'option Analytics n'est pas incluse dans l'abonnement")
+            items = data.get("posts") or []
+            for it in items:
+                plats = [x for x in it.get("platformAnalytics") or [] if x.get("platform", "tiktok") == "tiktok"]
+                keys = {str(k) for k in (it.get("postId"), it.get("latePostId"), it.get("_id")) if k}
+                keys |= {str(x["platformPostId"]) for x in plats if x.get("platformPostId")}
+                metrics = (plats[0].get("analytics") if plats else None) or it.get("analytics") or {}
+                for k in keys & want:
+                    out[k] = _zernio_metrics(metrics)
+            pg = data.get("pagination") or {}
+            if not items or page >= _num(pg.get("pages") or pg.get("totalPages") or page) or want <= set(out):
+                break
+    return out
+
+
+def zernio_insights(days: int = 89) -> dict:
+    """Abonnés et vues du compte TikTok jour par jour (Zernio, GET /analytics/tiktok/account-insights).
+    Renvoie {"days": {date: {"subs", "views"}}, "missing": [messages]} ; TikTok a 1 à 2 jours de retard."""
+    from datetime import date, timedelta
+
+    with httpx.Client(timeout=60) as http:
+        account = get_settings().zernio_account_id or zernio_account(http)["_id"]
+        r = http.get(f"{ZERNIO}/analytics/tiktok/account-insights", headers=_zernio_headers(), params={
+            "accountId": account, "metrics": "follower_count,video_views,likes", "metricType": "time_series",
+            "fromDate": (date.today() - timedelta(days=min(89, days))).isoformat(), "toDate": date.today().isoformat()})
+    if r.status_code == 402:
+        raise RuntimeError("Zernio : l'option Analytics n'est pas incluse dans l'abonnement")
+    if r.status_code == 412:
+        raise RuntimeError("Zernio : autorisation TikTok « statistiques » manquante, reconnecte TikTok dans Zernio")
+    if r.status_code >= 400:
+        raise RuntimeError(f"Zernio stats du compte : HTTP {r.status_code} {r.text[:200]}")
+    data = r.json()
+    out: dict[str, dict] = {}
+    for metric, field in (("follower_count", "subs"), ("video_views", "views")):
+        for v in ((data.get("metrics") or {}).get(metric) or {}).get("values") or []:
+            if v.get("date") and v.get("value") is not None:
+                out.setdefault(str(v["date"])[:10], {})[field] = _num(v["value"])
+    missing = [m.get("message") or m.get("metric") for m in data.get("unavailableMetrics") or []]
+    return {"days": out, "missing": [m for m in missing if m]}
+
+
 def stats(video_ids: list[str]) -> dict[str, dict]:
-    """Vues, likes, commentaires, partages (scope video.list). Seuls les vrais identifiants de vidéo comptent."""
+    """Vues, likes, commentaires, partages : via Zernio si sa clé est remplie, sinon l'API TikTok (scope
+    video.list, seuls les vrais identifiants de vidéo comptent)."""
+    if via_zernio():
+        return zernio_stats([v for v in video_ids if v and v != "zernio"])
     ids = [v for v in video_ids if v.isdigit()]
     if not ids or not get_settings().tiktok_stats or via_service():
         return {}

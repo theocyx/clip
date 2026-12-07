@@ -177,9 +177,9 @@ def test_pages_show_pace(monkeypatch):
     finally:
         app.dependency_overrides.pop(auth, None)
         platforms._put(pace.KEY, None)
-    assert stats.status_code == 200 and "Rythme de publication" in stats.text and "<b>14 Shorts</b>" in stats.text
+    assert stats.status_code == 200 and "Rythme de publication" in stats.text and "<b>14 vidéos</b>" in stats.text
     assert "12 → 14" in stats.text and "320 vues" in stats.text
-    assert clips.status_code == 200 and "Au plus 14 Shorts par jour" in clips.text and "rythme auto" in clips.text
+    assert clips.status_code == 200 and "Au plus 14 vidéos par jour" in clips.text and "rythme auto" in clips.text
 
 
 def test_force_16_for_3_days_then_auto_resumes(monkeypatch):
@@ -240,7 +240,7 @@ def test_force_form_on_stats(monkeypatch):
         r = client.post("/pace", data={"action": "force", "level": "16", "days": "3"}, follow_redirects=False)
         assert r.status_code == 303 and pace.forced()["level"] == 16
         page = client.get("/stats").text
-        assert "Forcé à 16 Shorts par jour jusqu'au" in page and "Reprendre le rythme auto" in page
+        assert "Forcé à 16 vidéos par jour jusqu'au" in page and "Reprendre le rythme auto" in page
         assert "forcé jusqu'au" in client.get("/clips").text
         client.post("/pace", data={"action": "auto"}, follow_redirects=False)
         assert pace.forced() is None

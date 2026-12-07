@@ -378,6 +378,7 @@ class Settings(BaseSettings):
     # Estimation des revenus une fois monétisée (€ pour 1000 vues, part du créateur, chaîne FR ; fourchette ×0,5-×2)
     rpm_shorts: float = 0.04  # Shorts : quelques centimes pour 1000 vues
     rpm_long: float = 1.5  # vidéos longues (compilations) gaming FR
+    rpm_tiktok: float = 0.4  # TikTok Creator Rewards : € pour 1000 vues qualifiées (vidéos de plus d'1 min)
     # Interactions (app/interact.py) : 0 commentaire sur les 189 premiers Shorts (27/11)
     first_comment: bool = True  # la chaîne pose la question du clip en 1er commentaire (reconnexion YouTube requise)
     first_comment_delay: float = 3  # minutes après l'envoi (le temps que YouTube enregistre la vidéo)

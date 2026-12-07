@@ -69,7 +69,7 @@ def test_zernio_takes_priority(monkeypatch):
     assert not tiktok.via_zernio() and tiktok.via_uploadpost()
     _on(monkeypatch)
     assert tiktok.via_zernio() and not tiktok.via_uploadpost()
-    assert tiktok.configured() and worker.connected("tiktok") and tiktok.stats(["123"]) == {}
+    assert tiktok.configured() and worker.connected("tiktok") and tiktok.stats([]) == {}
 
 
 def test_zernio_upload_and_poll(monkeypatch, tmp_path):
@@ -113,3 +113,56 @@ def test_zernio_no_tiktok_account(monkeypatch, tmp_path):
         assert False
     except RuntimeError as e:
         assert "aucun compte TikTok" in str(e)
+
+
+class _StatsClient(_Client):
+    pages = []
+
+    def get(self, url, headers=None, params=None):
+        _Client.calls.append(("GET", url, headers, params))
+        if url.endswith("/accounts"):
+            return super().get(url, headers, params)
+        return _Resp(*_StatsClient.pages.pop(0))
+
+
+def test_zernio_post_stats(monkeypatch):
+    _on(monkeypatch)
+    monkeypatch.setattr(httpx, "Client", _StatsClient)
+    _Client.calls = []
+    _StatsClient.pages = [
+        (200, {"hasAnalyticsAccess": True, "pagination": {"page": 1, "pages": 2}, "posts": [
+            {"postId": "p1", "platformAnalytics": [{"platform": "tiktok", "platformPostId": "7401",
+                                                    "analytics": {"views": 1200, "likes": 80, "comments": 4, "shares": 2}}]},
+            {"postId": "pX", "analytics": {"views": 5}}]}),
+        (200, {"hasAnalyticsAccess": True, "pagination": {"page": 2, "pages": 2}, "posts": [
+            {"postId": "p2", "analytics": {"views": 300, "likes": 9}}]})]
+    out = tiktok.stats(["7401", "p2", "zernio"])
+    assert out == {"7401": {"views": 1200, "likes": 80, "comments": 4, "shares": 2},
+                   "p2": {"views": 300, "likes": 9, "comments": 0, "shares": 0}}
+    assert _Client.calls[0][3]["platform"] == "tiktok"
+    _StatsClient.pages = [(402, {"code": "analytics_addon_required"})]
+    try:
+        tiktok.stats(["7401"])
+        assert False
+    except RuntimeError as e:
+        assert "Analytics" in str(e)
+
+
+def test_zernio_account_insights_and_stats_page(monkeypatch):
+    import json
+
+    from app import growth, platforms
+    _on(monkeypatch)
+    monkeypatch.setattr(httpx, "Client", _StatsClient)
+    _StatsClient.pages = [(200, {"success": True, "metrics": {
+        "follower_count": {"values": [{"date": "2026-12-01", "value": 900}, {"date": "2026-12-05", "value": 1000}]},
+        "video_views": {"values": [{"date": "2026-12-05", "value": 4000}]}},
+        "unavailableMetrics": [{"metric": "likes", "message": "likes indisponible"}]})]
+    platforms._put(growth.TT_HIST_KEY, "")
+    assert growth.tiktok_snapshot() == 2
+    hist = growth.tiktok_history()
+    assert hist["2026-12-05"] == {"subs": 1000, "views": 4000} and hist["2026-12-01"] == {"subs": 900}
+    st = growth.tiktok_status()
+    assert st["subs"] == 1000 and st["rate"] == 25 and st["msg"] == "likes indisponible" and not st["eligible"]
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+    platforms._put(growth.TT_MSG_KEY, "")

@@ -364,7 +364,7 @@ def test_stats_page_shows_growth(monkeypatch):
     r = client.get("/stats")
     assert r.status_code == 200 and "Croissance de la chaîne" in r.text and "<b>9</b> abonnés" in r.text
     assert "sub_confirmation=1" in r.text and "Actus : 12 vues" in r.text and "Vidéo de la semaine" in r.text
-    assert "quand la chaîne peut gagner de l'argent" in r.text and "€ par mois" in r.text
+    assert "quand la chaîne YouTube peut gagner de l'argent" in r.text and "€ par mois" in r.text
     r = client.post("/compil", data={"action": "now"}, follow_redirects=False)
     assert r.status_code in (302, 303) and platforms._get(compil.NOW_KEY) == "clip"
     _cleanup()

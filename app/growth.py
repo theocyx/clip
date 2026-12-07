@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 
 LONG = "youtube_long"  # plateforme des vidéos longues (compilations) : à part des Shorts (quota, apprentissage)
 HIST_KEY, CHANNEL_KEY, MIX_KEY = "channel_hist", "yt_channel", "growth_mix"
+TT_HIST_KEY, TT_MSG_KEY = "tiktok_hist", "tiktok_hist_msg"  # compte TikTok jour par jour (via Zernio)
+TT_SUB_GOAL, TT_VIEWS_GOAL = 10_000, 100_000  # Creator Rewards : 10 000 abonnés et 100 000 vues sur 30 jours
 KINDS = {"clip": "Clips GTA", "news": "Actus", "story": "Histoires", "compil": "Compilations"}
 SUB_GOAL, HOURS_GOAL, SHORTS_GOAL = 1000, 4000, 10_000_000
 HORIZON_DAYS = 3650  # au-delà de 10 ans au rythme actuel : « pas atteignable » plutôt qu'une date en l'an 4024
@@ -456,6 +458,11 @@ def run() -> dict:
     except Exception:
         log.exception("Relevé de la chaîne YouTube échoué")
     try:
+        tiktok_snapshot()
+    except Exception as e:
+        log.warning("Relevé du compte TikTok échoué : %s", e)
+        platforms._put(TT_MSG_KEY, str(e)[:300])
+    try:
         platforms._put(SOURCES_KEY, json.dumps(compute_source_scores(), ensure_ascii=False))
     except Exception:
         log.exception("Classement des streamers échoué")
@@ -489,9 +496,91 @@ def daily(days: int = 90) -> list[dict]:
         d = t.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).date().isoformat()
         posts[d] = posts.get(d, 0) + 1
     out = []
+    tt = tiktok_history()
     for i in range(days):
         d = (start + timedelta(days=i)).isoformat()
         h = hist.get(d)
+        t = tt.get(d) or {}
         out.append({"day": d, "subs": h["subs"] if h else None,
-                    "views": round(gained[d]) if d in gained else None, "posts": posts.get(d, 0)})
+                    "views": round(gained[d]) if d in gained else None, "posts": posts.get(d, 0),
+                    "tt_subs": t.get("subs"), "tt_views": t.get("views")})
     return out
+
+
+# ---------- TikTok ----------
+
+def tiktok_history() -> dict[str, dict]:
+    return _load(TT_HIST_KEY, {})
+
+
+def tiktok_snapshot() -> int:
+    """Abonnés et vues du compte TikTok jour par jour (via Zernio), fusionnés avec les relevés déjà gardés."""
+    from .publish import tiktok
+
+    if not tiktok.via_zernio():
+        return 0
+    res = tiktok.zernio_insights()
+    hist = tiktok_history()
+    for d, v in res["days"].items():
+        hist[d] = {**hist.get(d, {}), **v}
+    platforms._put(TT_HIST_KEY, json.dumps(dict(sorted(hist.items())[-400:])))
+    platforms._put(TT_MSG_KEY, " · ".join(res["missing"]))
+    return len(res["days"])
+
+
+def _clip_seconds(clip_ids: list[int]) -> dict[int, float]:
+    from .models import Clip
+    with db.session() as s:
+        return {c.id: (c.end - c.start) for c in s.exec(select(Clip).where(col(Clip.id).in_(clip_ids))).all()}
+
+
+def by_platform(days: float = 30) -> dict[str, dict]:
+    """Shorts YouTube et TikTok côte à côte sur `days` jours : vidéos, vues (dernier relevé), likes, médiane."""
+    out = {}
+    for name, label in (("youtube", "YouTube Shorts"), ("tiktok", "TikTok")):
+        posts = _posts(days, (name,))
+        last = _latest_stats([x.id for x, _ in posts])
+        views = [last[x.id].views for x, _ in posts if x.id in last]
+        out[name] = {"label": label, "n": len(posts), "measured": len(views), "views": int(sum(views)),
+                     "median": float(np.median(views)) if views else None,
+                     "likes": int(sum(last[x.id].likes or 0 for x, _ in posts if x.id in last)),
+                     "comments": int(sum(last[x.id].comments or 0 for x, _ in posts if x.id in last))}
+    return out
+
+
+def tiktok_status() -> dict:
+    """Résumé TikTok de la page Stats : abonnés, vues sur 30 jours, et Creator Rewards (TikTok paie seulement les
+    vidéos de plus d'1 minute : actus et histoires, pas les clips courts)."""
+    from .publish import tiktok
+
+    cfg = get_settings()
+    hist = tiktok_history()
+    days = sorted(hist)
+    subs_days = [d for d in days if hist[d].get("subs") is not None]
+    subs = hist[subs_days[-1]]["subs"] if subs_days else None
+    rate = None
+    if len(subs_days) >= 2:
+        recent = [d for d in subs_days if (datetime.fromisoformat(subs_days[-1]) - datetime.fromisoformat(d)).days <= 7]
+        span = max(1, (datetime.fromisoformat(subs_days[-1]) - datetime.fromisoformat(recent[0])).days)
+        rate = (subs - hist[recent[0]]["subs"]) / span if recent[0] != subs_days[-1] else None
+    cut = (datetime.now(ZoneInfo(cfg.timezone)).date() - timedelta(days=30)).isoformat()
+    acc_views = [hist[d]["views"] for d in days if d > cut and hist[d].get("views") is not None]
+    posts = _posts(30, ("tiktok",))
+    last = _latest_stats([x.id for x, _ in posts])
+    secs = _clip_seconds([x.clip_id for x, _ in posts])
+    post_views = sum(last[x.id].views for x, _ in posts if x.id in last)
+    long_views = sum(last[x.id].views for x, _ in posts if x.id in last and secs.get(x.clip_id, 0) >= 60)
+    views_30 = int(sum(acc_views)) if acc_views else int(post_views)
+    sub_eta = 0 if subs is not None and subs >= TT_SUB_GOAL else (
+        int((TT_SUB_GOAL - subs) / rate) + 1 if subs is not None and rate and rate > 0 else None)
+    today = datetime.now(ZoneInfo(cfg.timezone)).date()
+    return {"on": tiktok.via_zernio(), "subs": subs, "rate": rate, "views_30": views_30,
+            "views_src": "compte" if acc_views else "vidéos", "measured": len([x for x, _ in posts if x.id in last]),
+            "n_30": len(posts), "long_n": sum(1 for x, _ in posts if secs.get(x.clip_id, 0) >= 60),
+            "long_views": int(long_views), "sub_goal": TT_SUB_GOAL, "views_goal": TT_VIEWS_GOAL,
+            "sub_pct": min(100.0, 100 * (subs or 0) / TT_SUB_GOAL), "views_pct": min(100.0, 100 * views_30 / TT_VIEWS_GOAL),
+            "sub_eta": sub_eta, "sub_date": (today + timedelta(days=sub_eta)).strftime("%d/%m/%Y")
+            if sub_eta is not None and sub_eta <= HORIZON_DAYS else None,
+            "eligible": bool(subs is not None and subs >= TT_SUB_GOAL and views_30 >= TT_VIEWS_GOAL),
+            "month": long_views / 1000 * cfg.rpm_tiktok, "rpm": cfg.rpm_tiktok,
+            "msg": platforms._get(TT_MSG_KEY) or ""}
