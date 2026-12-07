@@ -35,7 +35,23 @@
 </div>
 
 {# ---------- Aperçu ---------- #}
-<section class="panel masonry" data-tab="apercu">
+<section class="panel" data-tab="apercu">
+<div class="charts-head">
+  <h3>Évolution</h3>
+  <div class="seg small" role="group" aria-label="Période">{% for d in (30, 90) %}<button type="button" data-range="{{ d }}" aria-pressed="{{ 'true' if d == 30 else 'false' }}">{{ d }} jours</button>{% endfor %}</div>
+</div>
+<div class="cols three charts">
+  <div class="card chart" data-series="subs" data-kind="line" data-unit="abonnés"><h3>Abonnés</h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card chart" data-series="views" data-kind="bar" data-unit="vues"><h3>Vues par jour <span class="mut">toute la chaîne</span></h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card chart" data-series="posts" data-kind="bar" data-unit="vidéos"><h3>Vidéos publiées par jour</h3><div class="hero"></div><div class="plot"></div></div>
+</div>
+<details class="more chart-table"><summary>Voir les chiffres jour par jour</summary>
+  <table class="list"><tr><th>Jour</th><th>Abonnés</th><th>Vues du jour</th><th>Vidéos publiées</th></tr>
+  {% for d in daily|reverse %}{% if d.subs is not none or d.views is not none or d.posts %}<tr><td class="t">{{ d.day }}</td><td data-l="Abonnés">{{ d.subs if d.subs is not none else '–' }}</td><td data-l="Vues du jour">{{ d.views if d.views is not none else '–' }}</td><td data-l="Vidéos publiées">{{ d.posts }}</td></tr>{% endif %}{% endfor %}
+  </table>
+</details>
+<script type="application/json" id="daily-data">{{ daily|tojson }}</script>
+<div class="masonry">
 <div class="card">
   <h3>Croissance de la chaîne</h3>
   <div class="meter">
@@ -76,6 +92,7 @@
     </ul>
     <p class="mut">Hypothèses : rythme actuel constant, {{ fc.rpm_shorts }} € pour 1000 vues de Short et {{ fc.rpm_long }} € pour 1000 vues de vidéo longue (moyennes gaming FR, réglables : RPM_SHORTS, RPM_LONG). Ordre de grandeur, pas une promesse : YouTube ne compte que les vues « qualifiées », et vérifie chaque chaîne à l'inscription. Une chaîne de clips d'autres streamers peut être refusée pour « contenu réutilisé » sans apport personnel (montage, titres, commentaires) ni accord des streamers.</p>
   </details>
+</div>
 </div>
 </section>
 
@@ -232,6 +249,93 @@
 
 <script>
 (function () {
+  // Graphiques maison en SVG (pas de bibliothèque) : courbe des abonnés, barres des vues et des vidéos
+  var data = JSON.parse(document.getElementById('daily-data').textContent || '[]');
+  var NS = 'http://www.w3.org/2000/svg', range = 30;
+  var fmt = function (v) { return v == null ? '–' : Math.round(v).toLocaleString('fr-FR'); };
+  var dayLabel = function (d) { var p = d.split('-'); return p[2] + '/' + p[1]; };
+  var longDay = function (d) { return new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', {weekday: 'short', day: 'numeric', month: 'short'}); };
+  function el(tag, attrs, parent) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+  function nice(max) { if (max <= 0) return 1; var p = Math.pow(10, Math.floor(Math.log10(max))), f = max / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; }
+  function draw(card) {
+    var key = card.dataset.series, kind = card.dataset.kind, unit = card.dataset.unit;
+    var rows = data.slice(-range), vals = rows.map(function (r) { return r[key]; });
+    var known = vals.filter(function (v) { return v != null; });
+    var hero = card.querySelector('.hero'), plot = card.querySelector('.plot');
+    plot.innerHTML = '';
+    if (!known.length) { hero.innerHTML = '<b>–</b><span class="mut">pas encore de relevé</span>'; plot.innerHTML = '<p class="mut empty">Les relevés arrivent toutes les 6 h.</p>'; return; }
+    if (kind === 'line') {
+      var first = known[0], last = known[known.length - 1], diff = last - first;
+      hero.innerHTML = '<b>' + fmt(last) + '</b><span class="mut">' + (diff >= 0 ? '+' : '') + fmt(diff) + ' sur ' + range + ' jours</span>';
+    } else {
+      var sum = known.reduce(function (a, b) { return a + b; }, 0);
+      hero.innerHTML = '<b>' + fmt(sum) + '</b><span class="mut">' + unit + ' sur ' + range + ' jours · ~' + fmt(sum / Math.max(1, known.length)) + '/jour</span>';
+    }
+    var W = plot.clientWidth || 320, H = 150, L = 34, R = 6, T = 8, B = 20, w = W - L - R, h = H - T - B;
+    var lo = kind === 'line' ? Math.min.apply(null, known) : 0, hi = Math.max.apply(null, known);
+    if (kind === 'line') { var pad = Math.max(1, (hi - lo) * 0.15); lo = Math.max(0, Math.floor(lo - pad)); hi = hi + pad; }
+    var step = nice((hi - lo) / 3), top = lo + step * Math.ceil((hi - lo) / step || 1);
+    lo = Math.floor(lo / step) * step;
+    var y = function (v) { return T + h - (v - lo) / (top - lo || 1) * h; };
+    var bw = w / rows.length, x = function (i) { return L + bw * i + bw / 2; };
+    var svg = el('svg', {viewBox: '0 0 ' + W + ' ' + H, width: '100%', height: H, role: 'img', 'aria-label': card.querySelector('h3').textContent}, plot);
+    for (var g = lo; g <= top + 1e-9; g += step) {
+      el('line', {x1: L, x2: W - R, y1: y(g), y2: y(g), class: g === lo ? 'axis' : 'grid'}, svg);
+      el('text', {x: L - 6, y: y(g) + 4, class: 'tick', 'text-anchor': 'end'}, svg).textContent = g >= 1000 ? (g / 1000).toLocaleString('fr-FR') + ' k' : g.toLocaleString('fr-FR');
+    }
+    var every = Math.ceil(rows.length / 5);
+    rows.forEach(function (r, i) { if ((rows.length - 1 - i) % every === 0) el('text', {x: x(i), y: H - 5, class: 'tick', 'text-anchor': 'middle'}, svg).textContent = dayLabel(r.day); });
+    if (kind === 'line') {
+      var pts = [], segs = [], cur = [];
+      rows.forEach(function (r, i) { var v = r[key]; if (v == null) { if (cur.length) segs.push(cur); cur = []; } else { cur.push([x(i), y(v)]); pts.push([x(i), y(v)]); } });
+      if (cur.length) segs.push(cur);
+      // relie les relevés manquants en pointillé, la courbe pleine là où il y a des relevés jour après jour
+      if (pts.length > 1) el('polyline', {points: pts.map(function (p) { return p.join(','); }).join(' '), class: 'gapline'}, svg);
+      var area = 'M' + pts[0][0] + ',' + (T + h) + ' L' + pts.map(function (p) { return p.join(','); }).join(' L') + ' L' + pts[pts.length - 1][0] + ',' + (T + h) + 'Z';
+      var defs = el('defs', {}, svg), grad = el('linearGradient', {id: 'ga-' + key, x1: 0, x2: 0, y1: 0, y2: 1}, defs);
+      el('stop', {offset: '0', 'stop-color': '#ffd23f', 'stop-opacity': '.22'}, grad); el('stop', {offset: '1', 'stop-color': '#ffd23f', 'stop-opacity': '0'}, grad);
+      el('path', {d: area, fill: 'url(#ga-' + key + ')'}, svg);
+      segs.forEach(function (s) { if (s.length > 1) el('polyline', {points: s.map(function (p) { return p.join(','); }).join(' '), class: 'line'}, svg); });
+      var lp = pts[pts.length - 1]; el('circle', {cx: lp[0], cy: lp[1], r: 4, class: 'dot'}, svg);
+    } else {
+      var gap = Math.min(2, bw * 0.25), barW = Math.max(1, Math.min(22, bw - gap));
+      rows.forEach(function (r, i) { var v = r[key]; if (v == null || v <= 0) return;
+        var bh = Math.max(1, y(lo) - y(v)), x0 = x(i) - barW / 2, rad = Math.min(4, barW / 2, bh);
+        el('path', {class: 'barm', d: 'M' + x0 + ',' + (T + h) + 'V' + (T + h - bh + rad) + 'q0,-' + rad + ' ' + rad + ',-' + rad + 'H' + (x0 + barW - rad) + 'q' + rad + ',0 ' + rad + ',' + rad + 'V' + (T + h) + 'Z'}, svg); });
+    }
+    // survol : repère vertical + bulle avec le jour et les trois valeurs
+    var cross = el('line', {y1: T, y2: T + h, class: 'cross', visibility: 'hidden'}, svg);
+    var mark = el('circle', {r: 5, class: 'dot ring', visibility: 'hidden'}, svg);
+    var tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; plot.appendChild(tip);
+    var hit = el('rect', {x: L, y: 0, width: w, height: H, fill: 'transparent'}, svg);
+    function move(ev) {
+      var box = svg.getBoundingClientRect(), px = (ev.clientX - box.left) * W / box.width;
+      var i = Math.max(0, Math.min(rows.length - 1, Math.floor((px - L) / bw))), r = rows[i];
+      cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
+      if (kind === 'line' && r[key] != null) { mark.setAttribute('cx', x(i)); mark.setAttribute('cy', y(r[key])); mark.setAttribute('visibility', 'visible'); } else mark.setAttribute('visibility', 'hidden');
+      tip.innerHTML = '<div class="mut">' + longDay(r.day) + '</div><b>' + fmt(r[key]) + '</b> ' + unit;
+      tip.hidden = false;
+      var left = x(i) / W * box.width; tip.style.left = Math.max(0, Math.min(box.width - tip.offsetWidth, left - tip.offsetWidth / 2)) + 'px';
+    }
+    function leave() { cross.setAttribute('visibility', 'hidden'); mark.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+    hit.addEventListener('pointermove', move); hit.addEventListener('pointerdown', move); hit.addEventListener('pointerleave', leave);
+  }
+  var cards = document.querySelectorAll('.chart');
+  function all() { cards.forEach(draw); }
+  document.querySelectorAll('[data-range]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      range = +b.dataset.range;
+      document.querySelectorAll('[data-range]').forEach(function (o) { o.setAttribute('aria-pressed', o === b); });
+      all();
+    });
+  });
+  var t; window.addEventListener('resize', function () { clearTimeout(t); t = setTimeout(all, 150); });
+  window.drawStatsCharts = all;
+  all();
+})();
+</script>
+<script>
+(function () {
   // Onglets : sans JS tout reste affiché ; l'onglet choisi est gardé (lien #onglet ou dernier ouvert)
   var seg = document.querySelector('.seg'), btns = seg.querySelectorAll('button'),
       panels = document.querySelectorAll('[data-tab]'), ids = [].map.call(btns, function (b) { return b.dataset.tabBtn; });
@@ -239,6 +343,7 @@
     if (ids.indexOf(id) < 0) id = ids[0];
     btns.forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tabBtn === id); });
     panels.forEach(function (p) { p.hidden = p.dataset.tab !== id; });
+    if (id === 'apercu' && window.drawStatsCharts) window.drawStatsCharts();
     try { sessionStorage.setItem('statsTab', id); } catch (e) {}
     if (push && history.replaceState) history.replaceState(null, '', '#' + id);
   }
