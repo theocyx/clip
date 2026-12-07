@@ -528,6 +528,21 @@ def tiktok_snapshot() -> int:
     return len(res["days"])
 
 
+def tiktok_manual(subs: int | None, views30: int | None) -> None:
+    """Chiffres lus dans l'appli TikTok (écran Creator Rewards) : abonnés et vues sur 30 jours, saisis à la main
+    quand Zernio ne les donne pas. Les vues 30 j saisies priment sur l'estimation tant qu'elles ont moins de 7 jours."""
+    today = datetime.now(ZoneInfo(get_settings().timezone)).date().isoformat()
+    hist = tiktok_history()
+    row = dict(hist.get(today, {}))
+    if subs is not None:
+        row["subs"] = max(0, int(subs))
+    if views30 is not None:
+        row["views30"] = max(0, int(views30))
+    row["manual"] = True
+    hist[today] = row
+    platforms._put(TT_HIST_KEY, json.dumps(dict(sorted(hist.items())[-400:])))
+
+
 def _clip_seconds(clip_ids: list[int]) -> dict[int, float]:
     from .models import Clip
     with db.session() as s:
@@ -571,11 +586,25 @@ def tiktok_status() -> dict:
     post_views = sum(last[x.id].views for x, _ in posts if x.id in last)
     long_views = sum(last[x.id].views for x, _ in posts if x.id in last and secs.get(x.clip_id, 0) >= 60)
     views_30 = int(sum(acc_views)) if acc_views else int(post_views)
+    views_src = "compte" if acc_views else "vidéos"
+    week = (datetime.now(ZoneInfo(cfg.timezone)).date() - timedelta(days=7)).isoformat()
+    man = [d for d in days if hist[d].get("views30") is not None and d > week]
+    man_date = None
+    if man:  # chiffre officiel lu dans l'appli TikTok, plus fiable que notre estimation
+        views_30, views_src = int(hist[man[-1]]["views30"]), "appli"
+        man_date = datetime.fromisoformat(man[-1]).strftime("%d/%m")
+    last7 = [hist[d]["views"] for d in days if d > week and hist[d].get("views") is not None]
+    views_day = sum(last7) / 7 if last7 else views_30 / 30
+    # fenêtre glissante : à rythme constant r, les vues 30 j tendent vers 30·r ; atteignable seulement si 30·r ≥ 100 000
+    views_eta = 0 if views_30 >= TT_VIEWS_GOAL else (
+        min(30, int((TT_VIEWS_GOAL - views_30) / views_day) + 1) if views_day * 30 >= TT_VIEWS_GOAL else None)
     sub_eta = 0 if subs is not None and subs >= TT_SUB_GOAL else (
         int((TT_SUB_GOAL - subs) / rate) + 1 if subs is not None and rate and rate > 0 else None)
     today = datetime.now(ZoneInfo(cfg.timezone)).date()
     return {"on": tiktok.via_zernio(), "subs": subs, "rate": rate, "views_30": views_30,
-            "views_src": "compte" if acc_views else "vidéos", "measured": len([x for x, _ in posts if x.id in last]),
+            "views_src": views_src, "man_date": man_date, "views_day": views_day,
+            "views_need": TT_VIEWS_GOAL / 30, "views_eta": views_eta,
+            "views_date": (today + timedelta(days=views_eta)).strftime("%d/%m/%Y") if views_eta else None, "measured": len([x for x, _ in posts if x.id in last]),
             "n_30": len(posts), "long_n": sum(1 for x, _ in posts if secs.get(x.clip_id, 0) >= 60),
             "long_views": int(long_views), "sub_goal": TT_SUB_GOAL, "views_goal": TT_VIEWS_GOAL,
             "sub_pct": min(100.0, 100 * (subs or 0) / TT_SUB_GOAL), "views_pct": min(100.0, 100 * views_30 / TT_VIEWS_GOAL),

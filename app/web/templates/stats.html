@@ -98,7 +98,14 @@
 <div class="card">
   <h3>TikTok : programme Creator Rewards {% if tt.eligible %}<span class="ok">seuils atteints</span>{% endif %}</h3>
   <div class="meter"><p>Abonnés : <b>{{ n(tt.subs or 0) }}</b> / 10 000{% if tt.sub_date %} <span class="mut">· vers le {{ tt.sub_date }} à ce rythme</span>{% endif %}</p><div class="bar tt"><i style="width:{{ [tt.sub_pct, 0.5]|max|round(1) }}%"></i></div></div>
-  <div class="meter"><p>Vues sur 30 jours : <b>{{ n(tt.views_30) }}</b> / 100 000</p><div class="bar tt"><i style="width:{{ [tt.views_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <div class="meter"><p>Vues sur 30 jours : <b>{{ n(tt.views_30) }}</b> / 100 000 <span class="mut">· {% if tt.views_src == 'appli' %}chiffre TikTok saisi le {{ tt.man_date }}{% else %}estimation ({{ tt.views_src }}){% endif %}{% if tt.views_date %} · seuil vers le {{ tt.views_date }} à ce rythme{% endif %}</span></p><div class="bar tt"><i style="width:{{ [tt.views_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <p>Rythme : ~<b>{{ n(tt.views_day) }} vues/jour</b> ; il en faut ~{{ n(tt.views_need) }}/jour pour tenir 100 000 sur 30 jours{% if tt.views_eta is none %} <span class="mut">(×{{ '%.0f'|format(tt.views_need / [tt.views_day, 1]|max) }} à faire)</span>{% endif %}.</p>
+  <form method="post" action="/stats/tiktok" class="row">
+    <input name="subs" inputmode="numeric" placeholder="Abonnés (appli TikTok)" style="max-width:190px">
+    <input name="views30" inputmode="numeric" placeholder="Vues 30 j (appli TikTok)" style="max-width:190px">
+    <button>Mettre à jour</button>
+  </form>
+  <p class="mut">Recopie les chiffres de l'écran TikTok « Programme de récompenses » si Zernio ne les donne pas : ils servent aux jauges et au rythme d'abonnés.</p>
   <p>TikTok ne paie que les vidéos de <b>plus d'1 minute</b> : {{ tt.long_n }} sur {{ tt.n_30 }} ce mois-ci (actus, histoires), {{ n(tt.long_views) }} vues. Revenus estimés si le compte était accepté : ~<b>{{ '%.0f'|format(tt.month) }} € par mois</b> <span class="mut">(entre {{ '%.0f'|format(tt.month/2) }} et {{ '%.0f'|format(tt.month*2) }} €)</span>.</p>
   <details class="more"><summary>Règles et hypothèses</summary>
     <p class="mut">Creator Rewards : 10 000 abonnés, 100 000 vues sur les 30 derniers jours, compte de plus de 30 jours et titulaire majeur, vidéos originales de plus d'1 minute. Seules les vues « qualifiées » (plus de 5 s, depuis le fil Pour toi, hors fraude) sont payées. Estimation : {{ tt.rpm }} € pour 1000 vues (réglable : RPM_TIKTOK). Les clips de streamers peuvent être refusés comme contenu non original.</p>

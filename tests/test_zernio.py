@@ -166,3 +166,28 @@ def test_zernio_account_insights_and_stats_page(monkeypatch):
     assert st["subs"] == 1000 and st["rate"] == 25 and st["msg"] == "likes indisponible" and not st["eligible"]
     platforms._put(growth.TT_HIST_KEY, json.dumps({}))
     platforms._put(growth.TT_MSG_KEY, "")
+
+
+def test_tiktok_manual_entry_and_views_eta():
+    import json
+
+    from app import growth, platforms
+    platforms._put(growth.TT_HIST_KEY, "")
+    growth.tiktok_manual(1948, 0)
+    st = growth.tiktok_status()
+    assert st["subs"] == 1948 and st["views_30"] == 0 and st["views_src"] == "appli" and st["views_eta"] is None
+    assert st["views_need"] > 3333 and not st["eligible"]
+    growth.tiktok_manual(None, 120_000)  # garde les abonnés, met à jour les vues
+    st = growth.tiktok_status()
+    assert st["subs"] == 1948 and st["views_30"] == 120_000 and st["views_eta"] == 0
+
+    from fastapi.testclient import TestClient
+
+    from app.web import main, mfa
+    client = TestClient(main.app)
+    client.cookies.set(mfa.SESSION_COOKIE, mfa.make_token("session", 3600))
+    r = client.post("/stats/tiktok", data={"subs": "2 100", "views30": ""}, follow_redirects=False)
+    assert r.status_code in (302, 303) and growth.tiktok_status()["subs"] == 2100
+    r = client.get("/stats")
+    assert r.status_code == 200 and "chiffre TikTok saisi le" in r.text and "2 100" in r.text
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
