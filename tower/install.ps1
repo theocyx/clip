@@ -3,19 +3,19 @@
 # Fait tout, une seule fois :
 #   1. installe Python, FFmpeg et Ollama (winget) ;
 #   2. installe Whisper (whisper.cpp) avec calcul sur la carte graphique (Vulkan) ;
-#   3. télécharge Whisper large-v3 et l'IA qwen2.5:14b ;
+#   3. télécharge Whisper large-v3 et l'IA qwen3.5:9b ;
 #   4. lance la tour à chaque ouverture de session (tâche planifiée « Clip Tour »), en fond, sans fenêtre.
 #
 # Lancement (PowerShell, pas besoin d'être administrateur ; Windows peut demander d'autoriser certaines installations) :
 #   irm https://<ton-serveur>/tower/install.ps1 | iex
 # ou, depuis le dossier tower du dépôt :
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Server https://<ton-serveur> -Token <GPU_TOKEN>
-# Options : -WakeAt 04:00 (réveille le PC chaque nuit pour les calculs), -LlmModel qwen2.5:14b, -CpuWhisper
+# Options : -WakeAt 04:00 (réveille le PC chaque nuit pour les calculs), -LlmModel qwen3.5:9b (ou bonsai-2:27b à essayer), -CpuWhisper
 # L'IA (Ollama) de la tour s'active/se désactive dans l'interface du serveur (tableau de bord), désactivée par défaut.
 param(
     [string]$Server = "__CLIP_SERVER__",
     [string]$Token = "",
-    [string]$LlmModel = "qwen2.5:14b",
+    [string]$LlmModel = "qwen3.5:9b",
     [string]$WhisperModel = "ggml-large-v3-q5_0.bin",
     [string]$WakeAt = "",
     [switch]$CpuWhisper
@@ -89,7 +89,12 @@ $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { throw "FFmpeg introuvable après installation : redémarre la session puis relance." }
 Ok "FFmpeg : $ffmpeg"
 $ollamaExe = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
-if (-not (Test-Path $ollamaExe) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) { Winget-Install "Ollama.Ollama" }
+if (-not (Test-Path $ollamaExe) -and -not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    Winget-Install "Ollama.Ollama"
+} else {
+    # Qwen 3.5 demande un Ollama récent
+    & winget upgrade -e --id Ollama.Ollama --silent --accept-source-agreements --accept-package-agreements | Out-Null
+}
 if (-not (Test-Path $ollamaExe)) { $ollamaExe = (Get-Command ollama -ErrorAction SilentlyContinue).Source }
 Ok "Ollama : $ollamaExe"
 

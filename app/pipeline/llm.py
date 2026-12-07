@@ -53,7 +53,8 @@ def _ollama_ok() -> bool:
     try:
         r = httpx.get(f"{s.ollama_url}/api/tags", timeout=5)
         names = [m.get("name", "") for m in r.json().get("models", [])]
-        if not any(n.split(":")[0] == s.ollama_model.split(":")[0] for n in names):
+        want = s.ollama_model if ":" in s.ollama_model else s.ollama_model + ":latest"
+        if want not in names:
             log.info("Téléchargement du modèle %s dans Ollama…", s.ollama_model)
             httpx.post(f"{s.ollama_url}/api/pull", json={"model": s.ollama_model, "stream": False}, timeout=3600)
         return True
@@ -145,12 +146,16 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
             return out
     if not s.ollama_url:
         raise RuntimeError("IA indisponible (tour gaming éteinte, pas d'Ollama sur le serveur)")
-    body = {"model": model or s.ollama_model, "stream": False, "prompt": prompt, "options": options}
+    # think: false : Qwen 3.5 « réfléchit » par défaut (lent, et casse parfois le JSON)
+    body = {"model": model or s.ollama_model, "stream": False, "prompt": prompt, "options": options, "think": False}
     if json_mode:
         body["format"] = "json"
     if model and model != s.ollama_model:
         body["keep_alive"] = "2m"  # gros modèle : libère vite la mémoire pour le reste
     r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
+    if r.status_code == 400 and "think" in r.text:
+        body.pop("think")  # ancien modèle qui refuse l'option : on redemande sans
+        r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
     r.raise_for_status()
     return r.json()["response"]
 
