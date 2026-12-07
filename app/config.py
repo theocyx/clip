@@ -379,6 +379,12 @@ class Settings(BaseSettings):
     # appel à l'écran en fin de clip, testé par l'amélioration continue et jugé sur les abonnés gagnés pour 1000 vues
     # (3/12 : ~0,4 abonné/jour pour ~5000 vues/jour : on le met par défaut, « LA SUITE DEMAIN : ABONNE-TOI »)
     clip_cta: bool = True
+    # rappel « LIKE + ABONNE-TOI » (2 pastilles) vers le milieu des Shorts YouTube et TikTok (style magazine),
+    # testé par l'amélioration continue (essai « rappel ») et jugé sur les abonnés gagnés pour 1000 vues
+    clip_like_sub: bool = True
+    like_sub_seconds: float = 2.5
+    like_sub_at: float = 0.45  # position dans le clip (0-1)
+    tiktok_cta_line: bool = True  # « ❤️ Like + abonne-toi pour la suite » dans la légende TikTok
     # Estimation des revenus une fois monétisée (€ pour 1000 vues, part du créateur, chaîne FR ; fourchette ×0,5-×2)
     rpm_shorts: float = 0.04  # Shorts : quelques centimes pour 1000 vues
     rpm_long: float = 1.5  # vidéos longues (compilations) gaming FR

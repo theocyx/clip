@@ -524,6 +524,7 @@ def youtube_title(title: str, tags: list[str]) -> str:
 
 GENERIC_TAGS = {"shorts", "short", "clip", "clips", "fr", "clipsfr", "viral", "fyp", "pourtoi"}
 TIKTOK_FIRST = ["gta6", "gta", "gtarp"]
+TIKTOK_CTA = "❤️ Like + abonne-toi pour la suite"
 
 
 def tiktok_tags(tags: list[str], limit: int) -> list[str]:
@@ -555,6 +556,8 @@ def tiktok_caption(clip: Clip, desc: str, tags: list[str]) -> str:
         title = f"{title} {emo[0]}" if emo else hooks.add_emojis(title)
     picked = tiktok_tags(tags, s.tiktok_max_hashtags)
     cap = title + "".join(f" #{t}" for t in picked)
+    if s.tiktok_cta_line:
+        cap += "\n\n" + TIKTOK_CTA
     if who:
         cap += f"\n\nCrédit : {who}"
     return cap
