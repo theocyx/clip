@@ -383,7 +383,8 @@ def accounts_status() -> dict:
                     "comments": youtube.can_comment()},
         "tiktok": {"configured": tiktok.configured(), "account": creds.account("tiktok"),
                    "connected": creds.load("tiktok") is not None, "uploadpost": tiktok.via_uploadpost(),
-                   "uploadpost_user": get_settings().uploadpost_user},
+                   "uploadpost_user": get_settings().uploadpost_user,
+                   "zernio": tiktok.via_zernio()},
     }
 
 

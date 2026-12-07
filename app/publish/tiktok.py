@@ -1,5 +1,6 @@
-"""Publication TikTok via la Content Posting API (v2), ou via Upload-Post quand l'app développeur
-n'est pas validée (UPLOADPOST_API_KEY : leur app TikTok auditée publie en public, sans automatiser de navigateur)."""
+"""Publication TikTok via la Content Posting API (v2), ou via Zernio / Upload-Post quand l'app développeur
+n'est pas validée (ZERNIO_API_KEY ou UPLOADPOST_API_KEY : leur app TikTok auditée publie en public,
+sans automatiser de navigateur). Zernio est prioritaire si sa clé est remplie."""
 from __future__ import annotations
 
 import os
@@ -25,16 +26,102 @@ UPLOADPOST = "https://api.upload-post.com/api"
 
 def via_uploadpost() -> bool:
     s = get_settings()
-    return bool(s.uploadpost_api_key and s.uploadpost_user)
+    return bool(s.uploadpost_api_key and s.uploadpost_user) and not via_zernio()
+
+
+ZERNIO = "https://zernio.com/api/v1"
+
+
+def via_zernio() -> bool:
+    return bool(get_settings().zernio_api_key)
+
+
+def via_service() -> bool:
+    return via_zernio() or via_uploadpost()
 
 
 def configured() -> bool:
     s = get_settings()
-    return via_uploadpost() or bool(s.tiktok_client_key and s.tiktok_client_secret)
+    return via_service() or bool(s.tiktok_client_key and s.tiktok_client_secret)
 
 
 def connected() -> bool:
-    return via_uploadpost() or (configured() and creds.load("tiktok") is not None)
+    return via_service() or (configured() and creds.load("tiktok") is not None)
+
+
+def _zernio_headers() -> dict:
+    return {"Authorization": f"Bearer {get_settings().zernio_api_key}"}
+
+
+def zernio_account(http: httpx.Client | None = None) -> dict:
+    """Compte TikTok Zernio utilisé (ZERNIO_ACCOUNT_ID, sinon le 1er compte TikTok actif)."""
+    own = http is None
+    http = http or httpx.Client(timeout=30)
+    try:
+        r = http.get(f"{ZERNIO}/accounts", headers=_zernio_headers())
+        if r.status_code >= 400:
+            raise RuntimeError(f"Zernio : HTTP {r.status_code} {r.text[:300]}")
+        accounts = [a for a in r.json().get("accounts") or [] if a.get("platform") == "tiktok"]
+    finally:
+        if own:
+            http.close()
+    want = get_settings().zernio_account_id
+    for a in accounts:
+        if (want and a.get("_id") == want) or (not want and a.get("isActive", True)):
+            return a
+    raise RuntimeError("Zernio : aucun compte TikTok connecté" + (f" avec l'id {want}" if want else ""))
+
+
+def _zernio_tiktok(post: dict) -> dict:
+    return next((p for p in post.get("platforms") or [] if p.get("platform") == "tiktok"), {})
+
+
+def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
+    """Envoi direct (URL présignée) puis publication immédiate, suivi jusqu'à ~15 min.
+    Renvoie l'identifiant de la vidéo TikTok."""
+    s = get_settings()
+    headers = _zernio_headers()
+    with httpx.Client(timeout=120) as http:
+        account = s.zernio_account_id or zernio_account(http)["_id"]
+        r = http.post(f"{ZERNIO}/media/presign", headers=headers,
+                      json={"filename": os.path.basename(path), "contentType": "video/mp4",
+                            "size": os.path.getsize(path)})
+        if r.status_code >= 400:
+            raise RuntimeError(f"Zernio envoi : HTTP {r.status_code} {r.text[:300]}")
+        media = r.json()
+        with open(path, "rb") as f:
+            up = http.put(media["uploadUrl"], content=f.read(), headers={"Content-Type": "video/mp4"}, timeout=900)
+        if up.status_code >= 300:
+            raise RuntimeError(f"Zernio envoi du fichier : HTTP {up.status_code} {up.text[:200]}")
+        body = {"content": title[:2200], "mediaItems": [{"type": "video", "url": media["publicUrl"]}],
+                "platforms": [{"platform": "tiktok", "accountId": account}], "publishNow": True,
+                "tiktokSettings": {"privacyLevel": s.zernio_privacy, "allowComment": True, "allowDuet": True,
+                                   "allowStitch": True, "contentPreviewConfirmed": True,
+                                   "expressConsentGiven": True, "videoCoverTimestampMs": max(0, int(cover_ms))}}
+        r = http.post(f"{ZERNIO}/posts", headers=headers, json=body, timeout=900)
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        post = data.get("post") or {}
+        if r.status_code >= 400 and not post:
+            raise RuntimeError(f"Zernio : HTTP {r.status_code} {(data.get('error') or data.get('message') or r.text)[:300]}")
+        pid = post.get("_id")
+        for i in range(tries + 1):
+            tk = _zernio_tiktok(post)
+            status = tk.get("status") or post.get("status")
+            if status == "published":
+                return str(tk.get("platformPostId") or pid)
+            if status in ("failed", "cancelled"):
+                err = tk.get("errorMessage") or data.get("error") or status
+                raise RuntimeError(f"Zernio TikTok : {err}")
+            if not pid or i == tries:
+                break
+            time.sleep(wait)
+            g = http.get(f"{ZERNIO}/posts/{pid}", headers=headers)
+            data = g.json() if g.status_code < 400 else {}
+            post = data.get("post") or post
+    return str(pid or "zernio")
 
 
 def _uploadpost(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
@@ -130,6 +217,8 @@ def _check(r: httpx.Response) -> dict:
 
 def upload(path: str, title: str, cover_ms: int = 1000) -> str:
     """cover_ms : image de couverture (0 = 1re image, la miniature dessinée en style magazine)."""
+    if via_zernio():
+        return _zernio(path, title, cover_ms)
     if via_uploadpost():
         return _uploadpost(path, title, cover_ms)
     s = get_settings()
@@ -178,7 +267,7 @@ def upload(path: str, title: str, cover_ms: int = 1000) -> str:
 def stats(video_ids: list[str]) -> dict[str, dict]:
     """Vues, likes, commentaires, partages (scope video.list). Seuls les vrais identifiants de vidéo comptent."""
     ids = [v for v in video_ids if v.isdigit()]
-    if not ids or not get_settings().tiktok_stats or via_uploadpost():
+    if not ids or not get_settings().tiktok_stats or via_service():
         return {}
     headers = {"Authorization": f"Bearer {_access_token()}", "Content-Type": "application/json; charset=UTF-8"}
     out: dict[str, dict] = {}
