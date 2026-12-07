@@ -2,7 +2,7 @@
 <div class="card">
   <h3>📅 Envois d'aujourd'hui</h3>
   {% for name, p in plan.items() %}
-  <div style="margin:4px 0">{{ labels[name] }} :
+  <div class="line">{{ labels[name] }} :
     {% if p.blocked %}<span class="err">quota YouTube atteint, reprise le {{ p.blocked }}</span>
       <form class="inline" method="post" action="/platforms/{{ name }}/limit"><input type="hidden" name="resume" value="1"><button class="sec">Reprendre maintenant</button></form>
     {% elif p.on %}<b>{{ p.used }}{% if p.limit %}/{{ p.limit }}{% endif %}</b> envois aujourd'hui · <span class="ok">{{ p.today|length }} prévu(s) d'ici minuit</span>
@@ -17,16 +17,16 @@
   <p class="mut">Les envois du jour vont d'abord aux clips les mieux notés (limite vide = celle du .env, 0 = aucune ; si YouTube refuse pour quota atteint, reprise automatique le lendemain){% if gta6 %} (en mode GTA 6, les plus récents comptent plus){% endif %}.
     Les autres sont à télécharger et à poster depuis l'appli, puis à marquer « posté à la main » pour qu'ils ne partent pas en double.</p>
 </div>
-<div style="margin:12px 0">
-  {% for k, label in views.items() %}<a href="/clips?vue={{ k }}" class="badge {{ 'ok' if vue == k else '' }}" style="text-decoration:none;margin-right:6px">{{ label }} ({{ counts[k] }})</a>{% endfor %}
-</div>
+<nav class="seg" aria-label="Filtrer les clips">
+  {% for k, label in views.items() %}<a href="/clips?vue={{ k }}"{% if vue == k %} class="on" aria-current="true"{% endif %}>{{ label }} <span class="mut">{{ counts[k] }}</span></a>{% endfor %}
+</nav>
 <div class="grid">
 {% for c in clips %}
   {% set st = state[c.id] %}
   <div class="card">
     {% if c.status == 'ready' %}<video src="/clips/{{ c.id }}/video" controls playsinline preload="none"></video>
     {% else %}<p class="err">Rendu échoué : {{ c.description[:200] }}</p>{% endif %}
-    <form method="post" action="/clips/{{ c.id }}/title"><input type="text" name="title" value="{{ c.title }}" style="min-width:0;width:100%;margin:8px 0"></form>
+    <form method="post" action="/clips/{{ c.id }}/title"><input type="text" name="title" value="{{ c.title }}" class="ttl" aria-label="Titre du clip"></form>
     <div class="mut">{{ (c.end - c.start)|round|int }} s · score {{ '%.2f'|format(c.score) }}{% if c.part_count > 1 %} · partie {{ c.part }}/{{ c.part_count }}{% endif %}</div>
     <div style="margin:8px 0">
       {% for p in posts.get(c.id, []) %}{% set k, r = st.get(p.platform, (p.status, None)) %}

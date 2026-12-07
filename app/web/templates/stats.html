@@ -1,85 +1,169 @@
 {% extends "base.html" %}{% block content %}
+{% macro n(x) %}{{ '{:,}'.format(x|round|int).replace(',', ' ') }}{% endmacro %}
+
 {% if refreshing %}<div class="card ok">Relevé et analyse lancés en arrière-plan, recharge la page dans une minute.</div>{% endif %}
+
+{# ---------- Chiffres clés ---------- #}
+<div class="kpis">
+  <div class="kpi"><small>Abonnés</small>
+    {% if growth.subs is not none %}<b>{{ growth.subs }}</b>
+    <span class="mut">{% if growth.rate is not none %}{{ '%+.1f'|format(growth.rate) }}/jour{% else %}sur {{ growth.sub_goal }}{% endif %}</span>
+    <div class="bar"><i style="width:{{ growth.sub_pct|round(1) }}%"></i></div>
+    {% else %}<b>–</b><span class="mut">au prochain relevé</span>{% endif %}</div>
+  <div class="kpi"><small>Vues Shorts (90 j)</small><b>{{ n(growth.shorts_views) }}</b>
+    <span class="mut">{% if fc.views_day %}~{{ n(fc.views_day) }}/jour{% else %}objectif 10 M{% endif %}</span>
+    <div class="bar"><i style="width:{{ [growth.shorts_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <div class="kpi"><small>Heures vidéos longues</small><b>{{ growth.hours|round(1) }} h</b>
+    <span class="mut">sur 4000 h (12 mois)</span>
+    <div class="bar"><i style="width:{{ [growth.hours_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <div class="kpi"><small>Monétisation</small>
+    {% if fc.date %}<b>{{ fc.date }}</b><span class="mut">dans ~{{ fc.eta }} j ({{ 'Shorts' if fc.route == 'shorts' else 'vidéos longues' }})</span>
+    {% else %}<b>–</b><span class="mut">pas au rythme actuel</span>{% endif %}</div>
+</div>
+<div class="chips">
+  {% if pace.forced %}<span class="chip hot">Forcé : <b>{{ pace.forced }} Shorts/j</b></span>
+  {% elif pace.on %}<span class="chip">Rythme : <b>{{ pace.level }} Shorts/j</b></span>{% endif %}
+  {% if boost.on %}<span class="chip hot">Buzz <b>jusqu'au {{ boost.until }}</b></span>{% endif %}
+  <span class="chip">Seuil IA : <b>{{ min_llm|round|int }}/10</b></span>
+  <span class="chip">Clips mesurés : <b>{{ measured }}</b></span>
+  {% if mix_on %}<span class="chip">Par jour : <b>{{ mix.per_day.news }}</b> actu · <b>{{ mix.per_day.story }}</b> histoire</span>{% endif %}
+</div>
+
+<div class="seg" role="tablist" aria-label="Sections des stats" hidden>
+  {% for id, label in [('apercu', 'Aperçu'), ('formats', 'Formats'), ('pilotage', 'Pilotage'), ('apprentissage', 'Apprentissage'), ('clips', 'Clips publiés')] %}
+  <button type="button" role="tab" data-tab-btn="{{ id }}" aria-selected="false">{{ label }}</button>{% endfor %}
+</div>
+
+{# ---------- Aperçu ---------- #}
+<section class="panel masonry" data-tab="apercu">
 <div class="card">
   <h3>Croissance de la chaîne</h3>
-  {% if growth.subs is not none %}
-  <p><b>{{ growth.subs }}</b> abonnés sur {{ growth.sub_goal }}{% if growth.rate is not none %} · <b>{{ '%+.1f'|format(growth.rate) }}</b> par jour (7 derniers jours){% if growth.eta_days %} · 1000 dans ~{{ growth.eta_days }} jours à ce rythme{% endif %}{% endif %}</p>
-  <div class="bar"><i style="width:{{ growth.sub_pct|round(1) }}%"></i></div>
-  {% else %}<p class="mut">Abonnés relevés au prochain relevé des stats (bouton « Relever les stats » plus bas).</p>{% endif %}
-  <p style="margin-top:10px">Vues de nos Shorts sur 90 jours : <b>{{ '{:,}'.format(growth.shorts_views).replace(',', ' ') }}</b> / 10 M <span class="mut">(YouTube ne compte que les vues « qualifiées », un peu moins)</span></p>
-  <div class="bar"><i style="width:{{ [growth.shorts_pct, 0.5]|max|round(1) }}%"></i></div>
-  <p style="margin-top:10px">Heures de visionnage des vidéos longues (12 mois) : <b>{{ growth.hours|round(1) }} h</b> / 4000 h <span class="mut">(les Shorts n'en font pas : seules les compilations comptent)</span></p>
-  <div class="bar"><i style="width:{{ [growth.hours_pct, 0.5]|max|round(1) }}%"></i></div>
-  <h4>Estimation : quand la chaîne peut gagner de l'argent</h4>
-  <ul>
-    <li>Règle YouTube : <b>1000 abonnés</b> et, au choix, <b>10 M vues de Shorts sur 90 jours</b> ou <b>4000 h de visionnage de vidéos longues sur 12 mois</b>.</li>
-    <li>Abonnés : {% if fc.sub_rate is not none %}<b>{{ '%+.1f'|format(fc.sub_rate) }} par jour</b>{% if fc.sub_eta == 0 %} · objectif atteint{% elif fc.sub_date %} → 1000 abonnés vers le <b>{{ fc.sub_date }}</b> (dans ~{{ fc.sub_eta }} jours){% else %} → pas de progression en ce moment{% endif %}{% else %}<span class="mut">pas encore mesuré</span>{% endif %}</li>
-    <li>Voie Shorts : {% if fc.views_day %}<b>~{{ '{:,}'.format(fc.views_day|round|int).replace(',', ' ') }} vues par jour</b>, soit ~{{ '{:,}'.format(fc.views_90|round|int).replace(',', ' ') }} sur 90 jours{% if fc.shorts_ok %} : assez pour les 10 M{% else %} ; il en faudrait ~{{ '{:,}'.format(fc.shorts_need|round|int).replace(',', ' ') }} par jour (<b>×{{ fc.shorts_factor|round|int }}</b>){% endif %}{% else %}<span class="mut">vues pas encore mesurées</span>{% endif %}{% if fc.shorts_path_date %} → avec les abonnés, possible vers le <b>{{ fc.shorts_path_date }}</b>{% else %} → <span class="mut">pas atteignable au rythme actuel</span>{% endif %}</li>
-    <li>Voie vidéos longues : {% if fc.hours_week > 0 %}<b>~{{ fc.hours_week|round(1) }} h de visionnage par semaine</b>{% else %}<span class="mut">pas encore de compilation mesurée (1re le dimanche)</span>{% endif %}{% if fc.long_path_date %} → avec les abonnés, possible vers le <b>{{ fc.long_path_date }}</b>{% else %} → <span class="mut">pas atteignable au rythme actuel</span>{% endif %}</li>
-    <li><b>Monétisation possible :</b> {% if fc.date %}vers le <b>{{ fc.date }}</b> (dans ~{{ fc.eta }} jours, par la voie {{ 'Shorts' if fc.route == 'shorts' else 'vidéos longues' }}){% elif fc.sub_blocks %}pas au rythme actuel : les abonnés ne montent pas assez vite pour atteindre 1000.{% else %}pas au rythme actuel : les 1000 abonnés arriveraient{% if fc.sub_eta == 0 %} déjà{% elif fc.sub_date %} vers le {{ fc.sub_date }}{% endif %}, mais il faut en plus soit plus de vues sur les Shorts{% if fc.shorts_factor %} (×{{ fc.shorts_factor|round|int }}){% endif %}, soit des vidéos longues bien regardées (4000 h).{% endif %}</li>
-    <li><b>Revenus estimés :</b> si la chaîne était monétisée aujourd'hui, ~<b>{{ '%.0f'|format(fc.month_now) }} € par mois</b> (entre {{ '%.0f'|format(fc.month_now/2) }} et {{ '%.0f'|format(fc.month_now*2) }} €) ; au seuil des 10 M vues Shorts sur 90 jours, ~<b>{{ '%.0f'|format(fc.month_goal) }} € par mois</b> (entre {{ '%.0f'|format(fc.month_goal/2) }} et {{ '%.0f'|format(fc.month_goal*2) }} €).</li>
-  </ul>
-  <p class="mut">Hypothèses : rythme actuel constant, {{ fc.rpm_shorts }} € pour 1000 vues de Short et {{ fc.rpm_long }} € pour 1000 vues de vidéo longue (moyennes gaming FR, réglables : RPM_SHORTS, RPM_LONG). Ordre de grandeur, pas une promesse : YouTube ne compte que les vues « qualifiées », et vérifie chaque chaîne à l'inscription. Une chaîne de clips d'autres streamers peut être refusée pour « contenu réutilisé » sans apport personnel (montage, titres, commentaires) ni accord des streamers.</p>
-  {% if sub_url %}<p class="mut" style="margin-top:10px">Lien « abonne-toi » ajouté aux descriptions : <a href="{{ sub_url }}" target="_blank">{{ sub_url }}</a></p>{% endif %}
+  <div class="meter">
+    {% if growth.subs is not none %}
+    <p><b>{{ growth.subs }}</b> abonnés sur {{ growth.sub_goal }}{% if growth.rate is not none %} · <b>{{ '%+.1f'|format(growth.rate) }}</b> par jour (7 derniers jours){% if growth.eta_days %} · 1000 dans ~{{ growth.eta_days }} jours à ce rythme{% endif %}{% endif %}</p>
+    {% else %}<p class="mut">Abonnés relevés au prochain relevé des stats (onglet Apprentissage).</p>{% endif %}
+  </div>
+  <div class="meter"><p>Vues de nos Shorts sur 90 jours : <b>{{ n(growth.shorts_views) }}</b> / 10 M</p></div>
+  <div class="meter"><p>Heures de visionnage des vidéos longues (12 mois) : <b>{{ growth.hours|round(1) }} h</b> / 4000 h <span class="mut">(seules les compilations comptent)</span></p></div>
 
-  <h4>Par format <span class="mut">(Shorts YouTube des {{ mix_days|round|int }} derniers jours, publiés depuis au moins 24 h)</span></h4>
-  <table>
-    <tr><th>Format</th><th>Vidéos</th><th>Vues médianes</th><th>Vues totales</th><th>Regardé</th><th>Likes · Comm. · Partages</th><th>Interactions / 1000 vues</th><th>Abonnés gagnés</th><th>Abonnés / 1000 vues</th></tr>
-    {% for k, v in kinds.items() %}
-    <tr><td>{{ v.label }}</td><td>{{ v.n }}</td><td>{{ v.median|round|int }}</td><td>{{ v.total }}</td>
-      <td>{{ (v.ret|round|int ~ ' %') if v.ret is not none else '–' }}</td>
-      <td>{{ v.likes }} · {{ v.comments }} · {{ v.shares }}</td>
-      <td>{{ ('%.1f'|format(v.eng_1k)) if v.eng_1k is not none else '–' }}</td>
-      <td>{{ v.subs if v.subs is not none else '–' }}</td>
-      <td>{{ ('%.1f'|format(v.subs_1k)) if v.subs_1k is not none else '–' }}</td></tr>
-    {% else %}<tr><td colspan="9" class="mut">Pas encore de Short mesuré.</td></tr>{% endfor %}
-  </table>
-  <p>1er commentaire de la chaîne sous chaque vidéo (la question du clip) : {% if not comments_on %}<span class="mut">coupé (FIRST_COMMENT=false)</span>{% elif can_comment %}<b class="ok">actif</b>{% else %}<b class="err">à activer</b> : <a href="/accounts">reconnecte YouTube</a> et accepte la gestion des commentaires{% endif %}. Les essais « question à l'écran » et « appel à l'écran » sont jugés sur les likes, commentaires et partages.</p>
-  <p>Réponses de la chaîne aux commentaires : {% if not replies_on %}<span class="mut">coupées (COMMENT_REPLIES=false)</span>{% elif can_comment %}<b class="ok">actives</b>, {{ replies_today }} aujourd'hui (max {{ reply_max }}){% else %}<b class="err">à activer</b> (même autorisation){% endif %} · Playlists par streamer : {% if playlists %}{{ playlists|length }} ({{ playlists|join(', ') }}){% elif can_comment %}<span class="mut">créées au prochain envoi</span>{% else %}<span class="mut">à activer (même autorisation)</span>{% endif %}.</p>
-  <p class="mut">Abonnés gagnés par vidéo : fournis par YouTube Analytics (1 à 2 jours de retard).</p>
+</div>
+<div class="card">
+  <h3>Bilan des Shorts publiés</h3>
+  <div class="verdicts">{% for k, label in verdicts.items() %}<span>{{ label }} <b>{{ counts[k] }}</b></span>{% endfor %}</div>
+  {% if burst_effect %}<p class="mut">{{ burst_effect }}</p>{% endif %}
 
-  <h4>On double ce qui marche</h4>
+</div>
+<div class="card">
+  <h3>On double ce qui marche</h3>
   {% if mix_on %}
   <ul>{% for r in mix.reasons %}<li>{{ r }}</li>{% else %}<li class="mut">Rien à changer pour l'instant.</li>{% endfor %}</ul>
-  <p>Production du jour : <b>{{ mix.per_day.news }}</b> actu(s) et <b>{{ mix.per_day.story }}</b> histoire(s) par jour{% if mix.per_day.news == 0 or mix.per_day.story == 0 %} (0 = un essai tous les quelques jours seulement){% endif %}. Les clips GTA juste sous le seuil restent en réserve et partent quand la file serait vide.</p>
+  <p class="mut">Production du jour : {{ mix.per_day.news }} actu(s) et {{ mix.per_day.story }} histoire(s){% if mix.per_day.news == 0 or mix.per_day.story == 0 %} (0 = un essai tous les quelques jours seulement){% endif %}. Les clips GTA juste sous le seuil restent en réserve et partent quand la file serait vide.</p>
   {% else %}<p class="mut">Désactivé (GROWTH_MIX=false) : NEWS_PER_DAY / STORY_PER_DAY du .env s'appliquent.</p>{% endif %}
 
-  <h4>Mode buzz</h4>
-  {% if boost.on %}<p class="ok"><b>En cours jusqu'au {{ boost.until }}</b> : {{ boost.level }} Shorts par jour, note IA minimum {{ boost.min_llm }}, pas de seuil « top % », relecture IA sans attente. Retour au normal tout seul à la fin.</p>
-  {% else %}<p class="mut">À fond pendant quelques jours (week-end, trailer…) : plus de Shorts, note minimale abaissée, puis retour au normal tout seul.</p>{% endif %}
-  <form method="post" action="/boost" style="margin:6px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-    <input type="number" min="1" max="50" name="level" value="{{ boost.level }}" style="width:70px;min-width:0"> <span>Shorts/jour, note mini</span>
-    <input type="number" min="0" max="10" step="0.5" name="min_llm" value="{{ boost.min_llm }}" style="width:70px;min-width:0"> <span>pendant</span>
-    <input type="number" min="0.5" max="14" step="0.5" name="days" value="3" style="width:70px;min-width:0"> <span>jours</span>
-    <button name="action" value="on">{% if boost.on %}Relancer{% else %}Lancer{% endif %}</button>
-    {% if boost.on %}<button class="sec" name="action" value="off">Arrêter</button>{% endif %}
-  </form>
+</div>
+<div class="card">
+  <h3>Estimation : quand la chaîne peut gagner de l'argent</h3>
+  <p>{% if fc.date %}Monétisation possible vers le <b>{{ fc.date }}</b> (dans ~{{ fc.eta }} jours).{% else %}Pas de monétisation au rythme actuel.{% endif %} Revenus si la chaîne était monétisée aujourd'hui : ~<b>{{ '%.0f'|format(fc.month_now) }} € par mois</b>.</p>
+  <details class="more">
+    <summary>Détail du calcul</summary>
+    <ul>
+      <li>Règle YouTube : <b>1000 abonnés</b> et, au choix, <b>10 M vues de Shorts sur 90 jours</b> ou <b>4000 h de visionnage de vidéos longues sur 12 mois</b>.</li>
+      <li>Abonnés : {% if fc.sub_rate is not none %}<b>{{ '%+.1f'|format(fc.sub_rate) }} par jour</b>{% if fc.sub_eta == 0 %} · objectif atteint{% elif fc.sub_date %} → 1000 abonnés vers le <b>{{ fc.sub_date }}</b> (dans ~{{ fc.sub_eta }} jours){% else %} → pas de progression en ce moment{% endif %}{% else %}<span class="mut">pas encore mesuré</span>{% endif %}</li>
+      <li>Voie Shorts : {% if fc.views_day %}<b>~{{ n(fc.views_day) }} vues par jour</b>, soit ~{{ n(fc.views_90) }} sur 90 jours{% if fc.shorts_ok %} : assez pour les 10 M{% else %} ; il en faudrait ~{{ n(fc.shorts_need) }} par jour (<b>×{{ fc.shorts_factor|round|int }}</b>){% endif %}{% else %}<span class="mut">vues pas encore mesurées</span>{% endif %}{% if fc.shorts_path_date %} → avec les abonnés, possible vers le <b>{{ fc.shorts_path_date }}</b>{% else %} → <span class="mut">pas atteignable au rythme actuel</span>{% endif %}</li>
+      <li>Voie vidéos longues : {% if fc.hours_week > 0 %}<b>~{{ fc.hours_week|round(1) }} h de visionnage par semaine</b>{% else %}<span class="mut">pas encore de compilation mesurée (1re le dimanche)</span>{% endif %}{% if fc.long_path_date %} → avec les abonnés, possible vers le <b>{{ fc.long_path_date }}</b>{% else %} → <span class="mut">pas atteignable au rythme actuel</span>{% endif %}</li>
+      <li><b>Monétisation possible :</b> {% if fc.date %}vers le <b>{{ fc.date }}</b> (dans ~{{ fc.eta }} jours, par la voie {{ 'Shorts' if fc.route == 'shorts' else 'vidéos longues' }}){% elif fc.sub_blocks %}pas au rythme actuel : les abonnés ne montent pas assez vite pour atteindre 1000.{% else %}pas au rythme actuel : les 1000 abonnés arriveraient{% if fc.sub_eta == 0 %} déjà{% elif fc.sub_date %} vers le {{ fc.sub_date }}{% endif %}, mais il faut en plus soit plus de vues sur les Shorts{% if fc.shorts_factor %} (×{{ fc.shorts_factor|round|int }}){% endif %}, soit des vidéos longues bien regardées (4000 h).{% endif %}</li>
+      <li><b>Revenus estimés :</b> si la chaîne était monétisée aujourd'hui, ~<b>{{ '%.0f'|format(fc.month_now) }} € par mois</b> (entre {{ '%.0f'|format(fc.month_now/2) }} et {{ '%.0f'|format(fc.month_now*2) }} €) ; au seuil des 10 M vues Shorts sur 90 jours, ~<b>{{ '%.0f'|format(fc.month_goal) }} € par mois</b> (entre {{ '%.0f'|format(fc.month_goal/2) }} et {{ '%.0f'|format(fc.month_goal*2) }} €).</li>
+    </ul>
+    <p class="mut">Hypothèses : rythme actuel constant, {{ fc.rpm_shorts }} € pour 1000 vues de Short et {{ fc.rpm_long }} € pour 1000 vues de vidéo longue (moyennes gaming FR, réglables : RPM_SHORTS, RPM_LONG). Ordre de grandeur, pas une promesse : YouTube ne compte que les vues « qualifiées », et vérifie chaque chaîne à l'inscription. Une chaîne de clips d'autres streamers peut être refusée pour « contenu réutilisé » sans apport personnel (montage, titres, commentaires) ni accord des streamers.</p>
+  </details>
+</div>
+</section>
 
-  <h4>Rythme de publication</h4>
+{# ---------- Formats ---------- #}
+<section class="card panel" data-tab="formats">
+  <h3>Par format</h3>
+  <p class="mut">Shorts YouTube des {{ mix_days|round|int }} derniers jours, publiés depuis au moins 24 h. Abonnés gagnés : YouTube Analytics (1 à 2 jours de retard).</p>
+  <table class="list">
+    <tr><th>Format</th><th>Vidéos</th><th>Vues médianes</th><th>Vues totales</th><th>Regardé</th><th>Likes · Comm. · Partages</th><th>Interactions / 1000 vues</th><th>Abonnés gagnés</th><th>Abonnés / 1000 vues</th></tr>
+    {% for k, v in kinds.items() %}
+    <tr><td class="t">{{ v.label }}</td><td data-l="Vidéos">{{ v.n }}</td><td data-l="Vues médianes">{{ v.median|round|int }}</td><td data-l="Vues totales">{{ v.total }}</td>
+      <td data-l="Regardé">{{ (v.ret|round|int ~ ' %') if v.ret is not none else '–' }}</td>
+      <td data-l="Likes · Comm. · Partages">{{ v.likes }} · {{ v.comments }} · {{ v.shares }}</td>
+      <td data-l="Interactions / 1000 vues">{{ ('%.1f'|format(v.eng_1k)) if v.eng_1k is not none else '–' }}</td>
+      <td data-l="Abonnés gagnés">{{ v.subs if v.subs is not none else '–' }}</td>
+      <td data-l="Abonnés / 1000 vues">{{ ('%.1f'|format(v.subs_1k)) if v.subs_1k is not none else '–' }}</td></tr>
+    {% else %}<tr><td colspan="9" class="mut">Pas encore de Short mesuré.</td></tr>{% endfor %}
+  </table>
+  <details class="more">
+    <summary>Commentaires, réponses et playlists</summary>
+    <p>1er commentaire de la chaîne sous chaque vidéo (la question du clip) : {% if not comments_on %}<span class="mut">coupé (FIRST_COMMENT=false)</span>{% elif can_comment %}<b class="ok">actif</b>{% else %}<b class="err">à activer</b> : <a href="/accounts">reconnecte YouTube</a> et accepte la gestion des commentaires{% endif %}. Les essais « question à l'écran » et « appel à l'écran » sont jugés sur les likes, commentaires et partages.</p>
+    <p>Réponses de la chaîne aux commentaires : {% if not replies_on %}<span class="mut">coupées (COMMENT_REPLIES=false)</span>{% elif can_comment %}<b class="ok">actives</b>, {{ replies_today }} aujourd'hui (max {{ reply_max }}){% else %}<b class="err">à activer</b> (même autorisation){% endif %} · Playlists par streamer : {% if playlists %}{{ playlists|length }} ({{ playlists|join(', ') }}){% elif can_comment %}<span class="mut">créées au prochain envoi</span>{% else %}<span class="mut">à activer (même autorisation)</span>{% endif %}.</p>
+    {% if sub_url %}<p class="mut">Lien « abonne-toi » ajouté aux descriptions : <a href="{{ sub_url }}" target="_blank">{{ sub_url }}</a></p>{% endif %}
+  </details>
+</section>
+
+{# ---------- Pilotage ---------- #}
+<section class="panel masonry" data-tab="pilotage">
+<div class="card">
+  <h3>Rythme de publication</h3>
   {% if pace.forced %}<p class="ok"><b>Forcé à {{ pace.forced }} Shorts par jour jusqu'au {{ pace.forced_until }}</b>, sans frein automatique. Ensuite, le rythme auto reprend tout seul{% if pace.on %} ({{ pace.level }}/jour){% endif %}.</p>{% endif %}
-  <form method="post" action="/pace" style="margin:6px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-    <span>Forcer</span> <input type="number" min="1" max="50" name="level" value="{{ pace.forced or 16 }}" style="width:70px;min-width:0"> <span>Shorts/jour pendant</span>
-    <input type="number" min="1" max="30" step="0.5" name="days" value="3" style="width:70px;min-width:0"> <span>jours</span>
+  {% if pace.on %}
+  <p>{% if pace.forced %}Rythme auto (en pause pendant le forçage){% else %}Aujourd'hui{% endif %} : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues).</p>
+  {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}
+  <form method="post" action="/pace" class="row">
+    <span>Forcer</span> <input type="number" min="1" max="50" name="level" value="{{ pace.forced or 16 }}"> <span>Shorts/jour pendant</span>
+    <input type="number" min="1" max="30" step="0.5" name="days" value="3"> <span>jours</span>
     <button name="action" value="force">Forcer</button>
     {% if pace.forced %}<button class="sec" name="action" value="auto">Reprendre le rythme auto</button>{% endif %}
   </form>
   {% if pace.on %}
-  <p>{% if pace.forced %}Rythme auto (en pause pendant le forçage){% else %}Aujourd'hui{% endif %} : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues). Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
-  <p class="mut">À ce rythme depuis le {{ pace.since }}{% if pace.ref %} · référence : {{ pace.ref|round|int }} vues à 24 h par clip GTA{% endif %}{% if pace.reason %} · dernier point : {{ pace.reason }}{% endif %}.</p>
-  {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
-  {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}
+  <details class="more">
+    <summary>Comment le rythme s'ajuste</summary>
+    <p>Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
+    <p class="mut">À ce rythme depuis le {{ pace.since }}{% if pace.ref %} · référence : {{ pace.ref|round|int }} vues à 24 h par clip GTA{% endif %}{% if pace.reason %} · dernier point : {{ pace.reason }}{% endif %}.</p>
+    {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
+  </details>
+  {% endif %}
 
-  <h4>Vidéo de la semaine (compilation longue, heures de visionnage)</h4>
-  <p><b>{{ compil.per_week }} fois par semaine</b>, chaque {{ compil.when }} : les meilleurs Shorts ({{ compil.kinds|join(', ') }}) en une vidéo 16:9 d'environ {{ compil.target_min }} min, montée l'après-midi. Ouverture avec les 3 meilleurs moments, compte à rebours du dernier au n° 1 avec une carte animée avant chaque moment, podium, {% if compil.voice %}voix off, {% endif %}carte de fin, chapitres, crédits des streamers, miniature « TOP » et titre testé. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
+</div>
+<div class="card">
+  <h3>Mode buzz</h3>
+  {% if boost.on %}<p class="ok"><b>En cours jusqu'au {{ boost.until }}</b> : {{ boost.level }} Shorts par jour, note IA minimum {{ boost.min_llm }}, pas de seuil « top % », relecture IA sans attente. Retour au normal tout seul à la fin.</p>
+  {% else %}<p class="mut">À fond pendant quelques jours (week-end, trailer…) : plus de Shorts, note minimale abaissée, puis retour au normal tout seul.</p>{% endif %}
+  <form method="post" action="/boost" class="row">
+    <input type="number" min="1" max="50" name="level" value="{{ boost.level }}"> <span>Shorts/jour, note mini</span>
+    <input type="number" min="0" max="10" step="0.5" name="min_llm" value="{{ boost.min_llm }}"> <span>pendant</span>
+    <input type="number" min="0.5" max="14" step="0.5" name="days" value="3"> <span>jours</span>
+    <button name="action" value="on">{% if boost.on %}Relancer{% else %}Lancer{% endif %}</button>
+    {% if boost.on %}<button class="sec" name="action" value="off">Arrêter</button>{% endif %}
+  </form>
+
+</div>
+<div class="card">
+  <h3>Seuil de publication</h3>
+  <p>Ne partent tout seuls que les clips notés au moins <b>{{ min_llm|round|int }}/10</b> par l'IA (avant et après relecture){% if top_pct %} et dans les <b>{{ top_pct|round|int }} % meilleurs</b> de la semaine{% if bar is not none %} (score ≥ {{ '%.2f'|format(bar) }}){% else %} (seuil relatif actif dès qu'il y a assez de clips pour comparer){% endif %}{% endif %}. Les autres restent dans <a href="/clips">Clips</a>, publiables à la main.</p>
+
+</div>
+<div class="card">
+  <h3>Vidéo de la semaine</h3>
+  <p><b>{{ compil.per_week }} fois par semaine</b>, chaque {{ compil.when }}, ~{{ compil.target_min }} min en 16:9. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
   {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.status == 'compiling' %} ({{ v.progress|round|int }} %){% endif %}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}
   {% if compil.requested %}<p><b>Vidéo demandée</b> : {% if compil.busy %}elle démarre dès que le montage en cours est fini{% else %}le montage démarre dans moins d'une minute{% endif %}, l'avancement s'affiche ici (recharge la page).</p>{% endif %}
   {% if compil.msg and not compil.requested %}<p class="err">{{ compil.msg }}</p>{% endif %}
-  <form method="post" action="/compil" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+  <form method="post" action="/compil" class="row" style="margin-top:10px">
     <button name="action" value="now">Monter une vidéo maintenant</button>
     {% if compil.per_week >= 2 %}<button name="action" value="freq1" class="sec">Passer à 1 par semaine</button>{% else %}<button name="action" value="freq2" class="sec">Passer à 2 par semaine</button>{% endif %}
     {% if compil.on %}<button name="action" value="off" class="sec">Mettre en pause</button>{% else %}<button name="action" value="on">Réactiver</button>{% endif %}
   </form>
+  <details class="more">
+    <summary>Contenu de la vidéo de la semaine</summary>
+    <p>Les meilleurs Shorts ({{ compil.kinds|join(', ') }}) en une vidéo montée l'après-midi. Ouverture avec les 3 meilleurs moments, compte à rebours du dernier au n° 1 avec une carte animée avant chaque moment, podium, {% if compil.voice %}voix off, {% endif %}carte de fin, chapitres, crédits des streamers, miniature « TOP » et titre testé.</p>
+  </details>
 </div>
+</section>
+
+{# ---------- Apprentissage ---------- #}
+<section class="panel masonry" data-tab="apprentissage">
 <div class="card">
   <h3>Ce que l'outil a appris</h3>
   {% if not learning_on %}<p class="err">Apprentissage désactivé (LEARNING=false).</p>{% endif %}
@@ -90,57 +174,82 @@
   {% else %}
     <p>Pas encore assez de données : {{ measured }} / {{ min_clips }} clips mesurés (chaque clip est jugé 3 jours après sa publication). Les réglages par défaut s'appliquent.</p>
   {% endif %}
-  <table>
-    <tr><th>Réglage</th><th>Défaut</th><th>Actuel</th></tr>
-    <tr><td>Durée visée</td><td>{{ defaults.clip_target|round|int }} s</td><td>{{ tuning.clip_target|round|int }} s</td></tr>
-    {% for k, label in [('spike','Pics de son'),('density','Débit de parole'),('excite',"Mots d'excitation")] %}
-    <tr><td>Poids : {{ label }}</td><td>{{ (defaults.weights[k]*100)|round|int }} %</td><td>{{ (tuning.weights[k]*100)|round|int }} %</td></tr>
-    {% endfor %}
-    <tr><td>Part de l'IA dans la note</td><td>{{ (defaults.llm_mix*100)|round|int }} %</td><td>{{ (tuning.llm_mix*100)|round|int }} %</td></tr>
-  </table>
   <form method="post" action="/stats/refresh" style="margin-top:12px"><button>Relever les stats et analyser maintenant</button></form>
   {% if yt_analytics_error %}<p class="err">Rétention YouTube indisponible : {{ yt_analytics_error }}<br>Vérifie que « YouTube Analytics API » est activée dans la console Google (même projet que l'envoi), puis reconnecte YouTube dans <a href="/accounts">Comptes</a>. Les chiffres arrivent avec 1 à 2 jours de retard.</p>{% endif %}
   {% if yt_connected and not yt_analytics %}<p class="mut">Pour la rétention YouTube (% regardé) : active « YouTube Analytics API » dans la console Google puis reconnecte YouTube dans <a href="/accounts">Comptes</a>.</p>{% endif %}
   {% if not tt_stats %}<p class="mut">Vues TikTok : ajoute le scope <code>video.list</code> à l'app TikTok, mets <code>TIKTOK_STATS=true</code> dans .env puis reconnecte TikTok.</p>{% endif %}
+
 </div>
 <div class="card">
-  <h3>Amélioration continue du montage</h3>
-  {% if exp_on %}
-  <p>Chaque vidéo utilise la meilleure version connue de chaque réglage. <b>{{ (exp_rate*100)|round|int }} %</b> des vidéos essaient une autre version d'<b>un seul</b> réglage ; dès qu'une version fait nettement mieux sur au moins {{ exp_min }} vidéos mesurées, elle devient la version utilisée. Les meilleures et les pires actus / histoires servent aussi d'exemples à l'IA qui écrit les suivantes.</p>
-  {% else %}<p class="err">Désactivée (EXPERIMENTS=false) : les réglages du .env s'appliquent toujours.</p>{% endif %}
-  <table>
-    <tr><th>Type</th><th>Réglage</th><th>Version</th><th>Vidéos mesurées</th><th>Perf. moyenne</th><th></th></tr>
-    {% for r in experiments %}
-    <tr>
-      <td>{{ r.kind }}</td><td>{{ r.factor }}</td><td>{{ r.variant }}</td><td>{{ r.n }}</td>
-      <td>{% if r.perf is not none %}{{ (r.perf*100)|round|int }} %{% else %}–{% endif %}</td>
-      <td>{% if r.used %}✅ utilisée{% if not r.default %} (a battu le défaut){% endif %}{% else %}<span class="mut">en essai</span>{% endif %}</td>
-    </tr>
-    {% endfor %}
-  </table>
+  <h3>Réglages de détection</h3>
+  <p class="mut">Ajustés tout seuls à partir des clips mesurés (défaut → actuel).</p>
+    <table class="list">
+      <tr><th>Réglage</th><th>Défaut</th><th>Actuel</th></tr>
+      <tr><td class="t">Durée visée</td><td data-l="Défaut">{{ defaults.clip_target|round|int }} s</td><td data-l="Actuel">{{ tuning.clip_target|round|int }} s</td></tr>
+      {% for k, label in [('spike','Pics de son'),('density','Débit de parole'),('excite',"Mots d'excitation")] %}
+      <tr><td class="t">Poids : {{ label }}</td><td data-l="Défaut">{{ (defaults.weights[k]*100)|round|int }} %</td><td data-l="Actuel">{{ (tuning.weights[k]*100)|round|int }} %</td></tr>
+      {% endfor %}
+      <tr><td class="t">Part de l'IA dans la note</td><td data-l="Défaut">{{ (defaults.llm_mix*100)|round|int }} %</td><td data-l="Actuel">{{ (tuning.llm_mix*100)|round|int }} %</td></tr>
+    </table>
 </div>
 <div class="card">
-  <h3>Seuil de publication</h3>
-  <p>Ne partent tout seuls que les clips notés au moins <b>{{ min_llm|round|int }}/10</b> par l'IA (avant et après relecture){% if top_pct %} et dans les <b>{{ top_pct|round|int }} % meilleurs</b> de la semaine{% if bar is not none %} (score ≥ {{ '%.2f'|format(bar) }}){% else %} (seuil relatif actif dès qu'il y a assez de clips pour comparer){% endif %}{% endif %}. Les autres restent dans <a href="/clips">Clips</a>, publiables à la main.</p>
-  <p>Bilan de chaque Short après sa publication : {% for k, label in verdicts.items() %}{{ label }} {{ counts[k] }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
-  {% if burst_effect %}<p class="mut">{{ burst_effect }}</p>{% endif %}
+  <h3>Amélioration continue du montage{% if experiments %} <span class="mut">{{ experiments|length }} versions suivies</span>{% endif %}</h3>
+    {% if exp_on %}
+    <p>Chaque vidéo utilise la meilleure version connue de chaque réglage. <b>{{ (exp_rate*100)|round|int }} %</b> des vidéos essaient une autre version d'<b>un seul</b> réglage ; dès qu'une version fait nettement mieux sur au moins {{ exp_min }} vidéos mesurées, elle devient la version utilisée. Les meilleures et les pires actus / histoires servent aussi d'exemples à l'IA qui écrit les suivantes.</p>
+    {% else %}<p class="err">Désactivée (EXPERIMENTS=false) : les réglages du .env s'appliquent toujours.</p>{% endif %}
+    <table class="list">
+      <tr><th>Type</th><th>Réglage</th><th>Version</th><th>Vidéos mesurées</th><th>Perf. moyenne</th><th></th></tr>
+      {% for r in experiments %}
+      <tr>
+        <td class="t">{{ r.kind }} · {{ r.factor }}</td><td data-l="Version">{{ r.variant }}</td><td data-l="Vidéos mesurées">{{ r.n }}</td>
+        <td data-l="Perf. moyenne">{% if r.perf is not none %}{{ (r.perf*100)|round|int }} %{% else %}–{% endif %}</td>
+        <td data-l="État">{% if r.used %}✅ utilisée{% if not r.default %} (a battu le défaut){% endif %}{% else %}<span class="mut">en essai</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
 </div>
-<div class="card">
-  <h3>Clips publiés</h3>
-  <table>
+</section>
+
+{# ---------- Clips publiés ---------- #}
+<section class="card panel" data-tab="clips">
+  <h3>Clips publiés <span class="mut">({{ rows|length }} derniers)</span></h3>
+  <table class="list">
     <tr><th>Clip</th><th>Plateforme</th><th>Vues</th><th>Likes</th><th>Com.</th><th>Regardé</th><th>Perf.</th><th>Analyse</th></tr>
     {% for r in rows %}
     <tr>
-      <td>{{ r.clip.title if r.clip else '?' }}<div class="mut">{{ r.post.published_at|local if r.post.published_at }}</div></td>
-      <td>{{ {'youtube': 'YouTube', 'tiktok': 'TikTok', 'youtube_long': 'YouTube (vidéo longue)'}.get(r.post.platform, r.post.platform) }}</td>
+      <td class="t">{{ r.clip.title if r.clip else '?' }}<div class="mut" style="font-weight:400">{{ r.post.published_at|local if r.post.published_at }}</div></td>
+      <td data-l="Plateforme">{{ {'youtube': 'YouTube', 'tiktok': 'TikTok', 'youtube_long': 'YouTube (vidéo longue)'}.get(r.post.platform, r.post.platform) }}</td>
       {% if r.stat %}
-      <td>{{ r.stat.views }}</td><td>{{ r.stat.likes }}</td><td>{{ r.stat.comments }}</td>
-      <td>{{ (r.stat.avg_view_pct|round|int ~ ' %') if r.stat.avg_view_pct is not none else '–' }}</td>
+      <td data-l="Vues">{{ r.stat.views }}</td><td data-l="Likes">{{ r.stat.likes }}</td><td data-l="Com.">{{ r.stat.comments }}</td>
+      <td data-l="Regardé">{{ (r.stat.avg_view_pct|round|int ~ ' %') if r.stat.avg_view_pct is not none else '–' }}</td>
       {% else %}<td colspan="4" class="mut">pas encore relevé</td>{% endif %}
-      <td>{{ ((r.perf*100)|round|int ~ '/100') if r.perf is not none else '–' }}</td>
+      <td data-l="Perf.">{{ ((r.perf*100)|round|int ~ '/100') if r.perf is not none else '–' }}</td>
       <td>{% if r.review %}<b>{{ r.review.label }}</b>{% for x in r.review.reasons %}<div class="mut">{{ x }}</div>{% endfor %}{% else %}–{% endif %}</td>
     </tr>
     {% else %}<tr><td colspan="8" class="mut">Aucun clip publié pour l'instant.</td></tr>{% endfor %}
   </table>
-</div>
+</section>
+
+<script>
+(function () {
+  // Onglets : sans JS tout reste affiché ; l'onglet choisi est gardé (lien #onglet ou dernier ouvert)
+  var seg = document.querySelector('.seg'), btns = seg.querySelectorAll('button'),
+      panels = document.querySelectorAll('[data-tab]'), ids = [].map.call(btns, function (b) { return b.dataset.tabBtn; });
+  function show(id, push) {
+    if (ids.indexOf(id) < 0) id = ids[0];
+    btns.forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tabBtn === id); });
+    panels.forEach(function (p) { p.hidden = p.dataset.tab !== id; });
+    try { sessionStorage.setItem('statsTab', id); } catch (e) {}
+    if (push && history.replaceState) history.replaceState(null, '', '#' + id);
+  }
+  btns.forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.tabBtn, true); }); });
+  var saved = null; try { saved = sessionStorage.getItem('statsTab'); } catch (e) {}
+  seg.hidden = false;
+  show(location.hash.slice(1) || saved, false);
+  // après un formulaire (rythme, buzz, vidéo de la semaine…), revenir sur le même onglet
+  document.querySelectorAll('.panel form').forEach(function (f) {
+    f.addEventListener('submit', function () { var p = f.closest('[data-tab]'); if (p) show(p.dataset.tab, false); });
+  });
+})();
+</script>
 {% endblock %}

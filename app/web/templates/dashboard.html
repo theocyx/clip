@@ -1,11 +1,13 @@
 {% extends "base.html" %}{% block content %}
-<div class="stats">
-  <div class="card stat"><span class="mut">Sources</span><b>{{ n_sources }}</b></div>
-  <div class="card stat"><span class="mut">En cours</span><b>{{ (counts.get('recording',0) + counts.get('downloading',0) + counts.get('transcribing',0) + counts.get('analyzing',0) + counts.get('rendering',0)) }}</b></div>
-  <div class="card stat"><span class="mut">Vidéos traitées</span><b>{{ counts.get('done',0) }}</b></div>
-  <div class="card stat"><span class="mut">Clips publiés</span><b>{{ posts.get('published',0) }}</b></div>
-  <div class="card stat"><span class="mut">En attente de publication</span><b>{{ posts.get('pending',0) }}</b></div>
+{% set busy = counts.get('recording',0) + counts.get('downloading',0) + counts.get('transcribing',0) + counts.get('analyzing',0) + counts.get('rendering',0) %}
+<div class="kpis">
+  <div class="kpi"><small>Sources</small><b>{{ n_sources }}</b><span class="mut">chaînes suivies</span></div>
+  <div class="kpi"><small>En cours</small><b class="{{ 'ok' if busy else '' }}">{{ busy }}</b><span class="mut">enregistrement ou traitement</span></div>
+  <div class="kpi"><small>Vidéos traitées</small><b>{{ counts.get('done',0) }}</b><span class="mut">terminées</span></div>
+  <div class="kpi"><small>Clips publiés</small><b>{{ posts.get('published',0) }}</b><span class="mut">YouTube et TikTok</span></div>
+  <div class="kpi"><small>En attente de publication</small><b>{{ posts.get('pending',0) }}</b><span class="mut">dans la file</span></div>
 </div>
+<div class="masonry">
 {% with next="/" %}{% include "_platforms.html" %}{% endwith %}
 <div class="card">
   <h3>🎮 Mode GTA 6 day one :
@@ -68,8 +70,9 @@
     {% if a.connected and a.expired %}<span class="err">connexion expirée</span> <a href="/accounts">reconnecter</a>{% elif a.connected %}<span class="ok">connecté</span> {{ a.account }}{% elif a.configured %}<a href="/accounts">à connecter</a>{% else %}<span class="mut">clés API absentes du .env</span>{% endif %}</div>
   {% endfor %}
 </div>
+</div>
 <div class="card">
-  <h3>Dernières vidéos</h3>
+  <h3>Dernières vidéos <a href="/videos" style="margin-left:auto;font-size:13px;font-weight:500">Tout voir →</a></h3>
   {% include "_videos_table.html" %}
 </div>
 {% endblock %}

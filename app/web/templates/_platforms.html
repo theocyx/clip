@@ -1,12 +1,12 @@
 <div class="card">
   <h3>📤 Publication automatique</h3>
   {% for p in platforms %}
-  <div>{{ p.label }} :
-    {% if p.on %}<span class="ok">activée</span>{% else %}<span class="err">en pause</span>{% endif %}
-    <span class="mut">· {{ p.pending }} clip(s) en attente</span>
-    {% if plan and plan[p.name] %}{% set q = plan[p.name] %}<span class="mut">· {{ q.used }}{% if q.limit %}/{{ q.limit }}{% endif %} envoyés aujourd'hui, {{ q.today|length }} prévu(s) d'ici minuit</span>
-      {% if q.blocked %}· <span class="err">quota atteint, reprise le {{ q.blocked }}</span>{% endif %}
-      {% if q.manual %}· <a href="/clips?vue=manuel" class="err">{{ q.manual|length }} à poster à la main</a>{% endif %}{% endif %}
+  <div class="line">
+    <div class="grow"><b>{{ p.label }}</b> {% if p.on %}<span class="badge ok">activée</span>{% else %}<span class="badge err">en pause</span>{% endif %}
+      <div class="mut" style="font-size:13.5px">{{ p.pending }} clip(s) en attente
+      {% if plan and plan[p.name] %}{% set q = plan[p.name] %}· {{ q.used }}{% if q.limit %}/{{ q.limit }}{% endif %} envoyés aujourd'hui, {{ q.today|length }} prévu(s) d'ici minuit
+        {% if q.blocked %}· <span class="err">quota atteint, reprise le {{ q.blocked }}</span>{% endif %}
+        {% if q.manual %}· <a href="/clips?vue=manuel" class="err">{{ q.manual|length }} à poster à la main</a>{% endif %}{% endif %}</div></div>
     <form class="inline" method="post" action="/platforms/{{ p.name }}">
       <input type="hidden" name="on" value="{{ '0' if p.on else '1' }}"><input type="hidden" name="next" value="{{ next }}">
       <button class="{{ 'sec' if p.on else '' }}">{{ 'Mettre en pause' if p.on else 'Activer' }}</button></form>
@@ -16,6 +16,7 @@
     {% endif %}
   </div>
   {% endfor %}
+  <details class="more"><summary>Comment marche la pause</summary>
   <p class="mut">En pause, les nouveaux clips restent en attente pour cette plateforme et partent à la réactivation
-    (en mode GTA 6, les clips GTA 6 les plus récents d'abord). « Vider la file » retire ceux en attente ; ils restent republiables depuis « Clips ».</p>
+    (en mode GTA 6, les clips GTA 6 les plus récents d'abord). « Vider la file » retire ceux en attente ; ils restent republiables depuis « Clips ».</p></details>
 </div>
