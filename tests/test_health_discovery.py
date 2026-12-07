@@ -270,3 +270,18 @@ def test_discover_new_env_names(monkeypatch):
     monkeypatch.setenv("DISCOVER_ADD_PER_RUN", "6")
     st = Settings(_env_file=None)
     assert st.discover_max_sources == 30 and st.discover_per_run == 6 and st.discover_min_viewers == 80
+
+
+def test_seed_gta_streamers_once(monkeypatch, sent, clean_sources):
+    get_settings().data_dir.mkdir(parents=True, exist_ok=True)
+    (get_settings().data_dir / f"seed_gta_v{discovery.SEED_VERSION}").unlink(missing_ok=True)
+    with db.session() as s:
+        s.add(Source(name="Tomy", platform="twitch", url="https://www.twitch.tv/jltomy"))
+        s.add(DiscoverIgnore(url="https://www.twitch.tv/aenot"))
+        s.commit()
+    added = discovery.seed()
+    assert "JLTomy" not in added and "Aenot" not in added and "RebeuDeter" in added
+    with db.session() as s:
+        rb = s.exec(select(Source).where(Source.url == "https://www.twitch.tv/rebeudeter")).one()
+    assert rb.record_lives and not rb.include_videos and not rb.auto and "Flashback" in rb.keywords
+    assert discovery.seed() == []  # une seule fois

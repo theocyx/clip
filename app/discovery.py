@@ -231,6 +231,45 @@ def last_status() -> dict | None:
         return None
 
 
+SEED_FILE = Path(__file__).parent / "gta_streamers_fr.json"  # streamers FR connus pour GTA / GTA RP
+SEED_KEYWORDS = "GTA,RP,Flashback"  # titres RP souvent sans « GTA » (« FLASHBACK WL | … »)
+SEED_VERSION = "1"
+
+
+def seed() -> list[str]:
+    """Ajoute une fois aux sources la liste des streamers FR GTA connus (lives seulement, filtre GTA/RP).
+    Ceux déjà suivis ou supprimés à la main sont sautés ; une chaîne retirée ensuite n'est pas remise."""
+    mark = _file(f"seed_gta_v{SEED_VERSION}")
+    if mark.exists():
+        return []
+    try:
+        wanted = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log.warning("Liste des streamers GTA illisible : %s", e)
+        return []
+    added = []
+    with db.session() as s:
+        followed = {key_of(x.url) for x in s.exec(select(Source)).all()}
+        ignored = {x.url for x in s.exec(select(DiscoverIgnore)).all()}
+        for w in wanted:
+            k = key_of(w["url"])
+            if k in followed or k in ignored:
+                continue
+            s.add(Source(name=w["name"][:80], platform="twitch", url=sources.normalize_channel_url(w["url"]),
+                         record_lives=True, include_videos=False, keywords=SEED_KEYWORDS))
+            followed.add(k)
+            added.append(w["name"])
+        s.commit()
+    try:
+        mark.write_text(",".join(added))
+    except OSError:
+        pass
+    if added:
+        log.info("Streamers GTA FR ajoutés aux sources : %s", ", ".join(added))
+        notify.send(f"🆕 {len(added)} streamers GTA FR ajoutés aux sources : {', '.join(added)}")
+    return added
+
+
 def interval() -> float:
     cfg = get_settings()
     minutes = cfg.discover_interval_minutes
@@ -240,6 +279,10 @@ def interval() -> float:
 
 
 def loop(stop) -> None:
+    try:
+        seed()
+    except Exception:
+        log.exception("Ajout des streamers GTA FR échoué")
     stop.wait(180)
     while not stop.is_set():
         if enabled():
