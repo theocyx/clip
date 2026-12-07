@@ -319,6 +319,11 @@ class Settings(BaseSettings):
     uploadpost_api_key: str = ""
     uploadpost_user: str = ""
     uploadpost_privacy: str = "PUBLIC_TO_EVERYONE"  # ou SELF_ONLY pour un essai privé
+    # Ou via Zernio (zernio.com, app TikTok auditée) : prioritaire sur Upload-Post si la clé est remplie.
+    # ZERNIO_ACCOUNT_ID vide = 1er compte TikTok connecté au compte Zernio.
+    zernio_api_key: str = ""
+    zernio_account_id: str = ""
+    zernio_privacy: str = "PUBLIC_TO_EVERYONE"  # ou SELF_ONLY pour un essai privé
 
     # Apprentissage : relevé des stats des clips publiés et ajustement automatique du montage
     learning: bool = True

@@ -67,6 +67,16 @@ Clip peut publier via [Upload-Post](https://www.upload-post.com), un service qui
 
 `UPLOADPOST_PRIVACY=SELF_ONLY` pour faire un premier essai en privé. Les vues TikTok ne sont pas relevées dans ce mode.
 
+#### Via Zernio
+
+[Zernio](https://zernio.com) fonctionne pareil (app TikTok auditée, API officielle). Il est prioritaire sur Upload-Post si sa clé est remplie.
+
+1. Crée un compte sur zernio.com et connecte ton compte TikTok dedans.
+2. Crée une clé API, puis dans `.env` : `ZERNIO_API_KEY=sk_…` (`ZERNIO_ACCOUNT_ID` seulement si plusieurs comptes TikTok sont connectés).
+3. `docker compose up -d --build`, puis réactive TikTok sur le tableau de bord. La page **Comptes** affiche « Connecté via Zernio ».
+
+`ZERNIO_PRIVACY=SELF_ONLY` pour un premier essai en privé. Les vues TikTok ne sont pas relevées dans ce mode.
+
 ### Avec ta propre app développeur
 
 1. Sur [developers.tiktok.com](https://developers.tiktok.com) : crée une app, ajoute les produits **Login Kit** et **Content Posting API** (avec *Direct Post*), scopes `user.info.basic`, `video.upload`, `video.publish`.
