@@ -460,3 +460,38 @@ def run() -> dict:
     except Exception:
         log.exception("Classement des streamers échoué")
     return update_mix()
+
+
+def daily(days: int = 90) -> list[dict]:
+    """Courbes de la page Stats, jour par jour (heure locale) sur les `days` derniers jours :
+    abonnés (relevé de la chaîne), vues gagnées dans la journée (écart du compteur de la chaîne, réparti
+    si des relevés manquent) et Shorts publiés ce jour-là. None = pas de relevé ce jour-là."""
+    tz = ZoneInfo(get_settings().timezone)
+    today = datetime.now(tz).date()
+    start = today - timedelta(days=days - 1)
+    hist = history()
+    seen = sorted(d for d in hist if d >= (start - timedelta(days=15)).isoformat())
+    gained: dict[str, float] = {}
+    for a, b in zip(seen, seen[1:]):
+        gap = (datetime.fromisoformat(b) - datetime.fromisoformat(a)).days
+        if gap <= 0 or gap > 14:
+            continue
+        per = max(0, (hist[b].get("views") or 0) - (hist[a].get("views") or 0)) / gap
+        for i in range(gap):
+            gained[(datetime.fromisoformat(b) - timedelta(days=i)).date().isoformat()] = per
+    since = datetime.combine(start, datetime.min.time(), tz).astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+    with db.session() as s:
+        stamps = s.exec(select(Post.published_at).where(
+            col(Post.platform).in_(("youtube", "tiktok", LONG)), Post.status == "published",
+            col(Post.published_at) >= since)).all()
+    posts: dict[str, int] = {}
+    for t in stamps:
+        d = t.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).date().isoformat()
+        posts[d] = posts.get(d, 0) + 1
+    out = []
+    for i in range(days):
+        d = (start + timedelta(days=i)).isoformat()
+        h = hist.get(d)
+        out.append({"day": d, "subs": h["subs"] if h else None,
+                    "views": round(gained[d]) if d in gained else None, "posts": posts.get(d, 0)})
+    return out

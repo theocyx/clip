@@ -451,3 +451,20 @@ def test_monetization_either_shorts_or_long_hours():
     f = growth.forecast()
     assert f["eta"] is None and f["sub_blocks"]
     _cleanup()
+
+
+def test_daily_series_for_charts():
+    _cleanup()
+    from datetime import date, timedelta as td
+    today = date.today()
+    d = lambda n: (today - td(days=n)).isoformat()  # noqa: E731
+    platforms._put(growth.HIST_KEY, json.dumps({d(4): {"subs": 10, "views": 100, "videos": 1},
+                                                d(2): {"subs": 14, "views": 300, "videos": 2},
+                                                d(1): {"subs": 15, "views": 350, "videos": 2}}))
+    rows = growth.daily(7)
+    assert len(rows) == 7 and rows[-1]["day"] == today.isoformat()
+    by = {r["day"]: r for r in rows}
+    assert by[d(2)]["views"] == 100 and by[d(3)]["views"] == 100  # 200 vues sur 2 jours, réparties
+    assert by[d(1)]["views"] == 50 and by[d(1)]["subs"] == 15 and by[d(3)]["subs"] is None
+    assert by[today.isoformat()]["views"] is None
+    _cleanup()
