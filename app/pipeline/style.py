@@ -287,6 +287,61 @@ def chat_card_png(user: str, message: str, out: Path, font_name: str = "Montserr
     return h
 
 
+def like_sub_png(out: Path, font_name: str = "Montserrat") -> int:
+    """Rappel « LIKE + ABONNE-TOI » au milieu du clip : deux pastilles sombres arrondies, cœur rouge et bouton rouge
+    « + » dessinés (pas d'emoji ni de logo). Même texte pour YouTube et TikTok. Renvoie la hauteur de l'image."""
+    from PIL import Image, ImageDraw
+
+    f = font(44, "black", font_name)
+    h, gap, icon = 100, 22, 84
+    d0 = ImageDraw.Draw(Image.new("RGBA", (4, 4)))
+    items = [("like", "LIKE"), ("sub", "ABONNE-TOI")]
+    widths = [icon + int(d0.textlength(txt, font=f)) + 40 for _, txt in items]
+    total = sum(widths) + gap
+    canvas = Image.new("RGBA", (W, h + 20), (0, 0, 0, 0))
+    d = ImageDraw.Draw(canvas)
+    x = (W - total) // 2
+    red = (230, 33, 42, 255)
+    for (kind, txt), w in zip(items, widths):
+        y0 = 10
+        bg = (12, 12, 16, 230) if kind == "like" else red
+        d.rounded_rectangle((x, y0, x + w, y0 + h), radius=h // 2, fill=bg, outline=(255, 255, 255, 70), width=3)
+        cx, cy = x + 52, y0 + h // 2
+        if kind == "like":  # cœur : deux disques + triangle
+            d.ellipse((cx - 24, cy - 19, cx + 1, cy + 6), fill=red)
+            d.ellipse((cx - 1, cy - 19, cx + 24, cy + 6), fill=red)
+            d.polygon([(cx - 23, cy - 3), (cx + 23, cy - 3), (cx, cy + 24)], fill=red)
+        else:  # « + » blanc dans un rond blanc
+            d.ellipse((cx - 24, cy - 24, cx + 24, cy + 24), outline=WHITE + (255,), width=5)
+            d.rectangle((cx - 13, cy - 3, cx + 13, cy + 3), fill=WHITE + (255,))
+            d.rectangle((cx - 3, cy - 13, cx + 3, cy + 13), fill=WHITE + (255,))
+        d.text((x + icon, cy), txt, font=f, fill=WHITE + (255,), anchor="lm")
+        x += w + gap
+    out.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out)
+    return h + 20
+
+
+def like_sub_window(total: float, start_min: float, end_max: float, busy: list[tuple[float, float]],
+                    seconds: float = 2.5, at: float = 0.45) -> tuple[float, float] | None:
+    """Quand montrer le rappel « LIKE + ABONNE-TOI » : vers `at` du clip (le spectateur est accroché, le moment
+    fort arrive), après le titre d'ouverture, sans chevaucher les autres cartes (chat, crédit), avant l'appel de
+    fin. None si le clip est trop court ou déjà trop chargé."""
+    if seconds <= 0 or total < 12:
+        return None
+    t0 = max(start_min, total * at)
+    for _ in range(len(busy) + 1):
+        hit = [b for b in busy if b[0] < t0 + seconds + 0.3 and b[1] > t0 - 0.3]
+        if not hit:
+            break
+        t0 = max(b[1] for b in hit) + 0.3
+    else:
+        return None
+    if t0 + seconds > end_max:
+        return None
+    return round(t0, 2), round(t0 + seconds, 2)
+
+
 # ---------- Message du chat à montrer ----------
 
 _URL = re.compile(r"https?://|www\.|\.(com|fr|tv|gg)\b", re.I)

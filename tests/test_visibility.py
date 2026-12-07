@@ -83,7 +83,7 @@ def test_tiktok_caption_limits_tags():
     clip = Clip(video_id=1, group="g", start=0, end=60, title="Il rate tout")
     desc = "Il rate tout\n\n🎮 Streamer : Bob\n👉 Sa chaîne : u\n\nExtrait de : GTA RP soirée\nurl\n\n#a"
     cap = worker.tiktok_caption(clip, desc, ["Bob", "GTA6", "GTARP", "RP", "GTA", "clip", "fr", "shorts"])
-    assert cap == "Il rate tout 👀 #gta6 #gta\n\nCrédit : Bob"
+    assert cap == "Il rate tout 👀 #gta6 #gta\n\n" + worker.TIKTOK_CTA + "\n\nCrédit : Bob"
     assert worker.tiktok_tags(["Bob", "GTARP", "GTA6", "clip", "shorts"], 3) == ["gta6", "gtarp", "bob"]
 
 

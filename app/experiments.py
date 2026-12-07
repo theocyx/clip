@@ -55,6 +55,8 @@ def factors(kind: str) -> dict[str, dict]:
             # appel à l'écran : son but est l'abonnement, jugé sur les abonnés gagnés pour 1000 vues (« subs »)
             "cta": {"label": "Appel à l'écran en fin de clip", "variants": ["off", "abonne", "partage", "suite"],
                     "default": "suite" if s.clip_cta else "off", "metric": "subs"},
+            "rappel": {"label": "Rappel « like + abonne-toi » au milieu du clip", "variants": ["on", "off"],
+                       "default": onoff(s.clip_like_sub), "metric": "subs"},
             # titre : jugé sur les vues ; testé sur TITLE_TEST_SHARE des clips tant qu'il n'est pas tranché
             "title": {"label": "Style du titre", "variants": ["action", "citation"],
                       "default": s.clip_title_style if s.clip_title_style in ("action", "citation") else "action",

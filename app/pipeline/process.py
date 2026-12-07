@@ -441,7 +441,7 @@ def handle_of(src: Source | None, name: str) -> tuple[str, str]:
 
 
 def dressing(video: Video, src: Path, out: Path, m, cam, body: list[tuple[float, float]], teaser,
-             hook_text: str) -> Dressing:
+             hook_text: str, like_sub: bool = False) -> Dressing:
     """Titre d'ouverture, ligne de source, message du chat au moment fort et crédit de fin (style magazine).
     Chaque élément est facultatif : s'il échoue, le clip sort sans lui."""
     s = get_settings()
@@ -490,6 +490,17 @@ def dressing(video: Video, src: Path, out: Path, m, cam, body: list[tuple[float,
                         d.extras.append((str(png.resolve()), 520 if cam is not None else 1400, t0, t1))
         except Exception as e:
             log.warning("Carte du chat impossible : %s", e)
+    if like_sub:
+        try:
+            busy = [(e[2], e[3]) for e in d.extras[(1 if d.title else 0):]]
+            end_max = min(credit_from, total - (s.end_seconds + 0.5)) - 0.3
+            win = style.like_sub_window(total, title_end + 0.5, end_max, busy, s.like_sub_seconds, s.like_sub_at)
+            if win:
+                png = out.parent / f"{out.stem}_likesub.png"
+                if style.like_sub_png(png, s.font_name):
+                    d.extras.append((str(png.resolve()), 300 if cam is not None else 1400, *win))
+        except Exception as e:
+            log.warning("Rappel like / abonnement impossible : %s", e)
     return d
 
 
@@ -632,7 +643,8 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                 react_zoom = bool(punch)
                 if opened == "zoom":
                     punch = opening_zoom(punch)
-                dress = dressing(video, src, out, m, cam, body, t_i, hook_text) if mag else Dressing()
+                dress = (dressing(video, src, out, m, cam, body, t_i, hook_text, experiments.on(exp, "rappel"))
+                         if mag else Dressing())
                 if mag and s.short_thumbnail and i == 1:
                     thumb, thumb_wide = make_thumbnail(video, src, out, m, cam, hook_text or m.title, a, b)
                     if thumb and s.thumb_first_frame:  # 1re image du Short = miniature (1/30 s, invisible à l'œil)
