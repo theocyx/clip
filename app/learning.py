@@ -131,7 +131,8 @@ def fetch_stats() -> int:
     added = 0
     for platform, (configured, fetch) in FETCHERS.items():
         mine = {p.remote_id: p for p in posts if p.platform == platform}
-        if not mine or not configured() or creds.load(CREDS.get(platform, platform)) is None:
+        linked = tiktok.via_zernio() if platform == "tiktok" else creds.load(CREDS.get(platform, platform)) is not None
+        if not mine or not configured() or not linked:
             continue
         try:
             found = fetch(list(mine))

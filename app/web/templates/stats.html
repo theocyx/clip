@@ -5,25 +5,31 @@
 
 {# ---------- Chiffres clés ---------- #}
 <div class="kpis">
-  <div class="kpi"><small>Abonnés</small>
+  <div class="kpi"><small>Abonnés YouTube</small>
     {% if growth.subs is not none %}<b>{{ growth.subs }}</b>
     <span class="mut">{% if growth.rate is not none %}{{ '%+.1f'|format(growth.rate) }}/jour{% else %}sur {{ growth.sub_goal }}{% endif %}</span>
     <div class="bar"><i style="width:{{ growth.sub_pct|round(1) }}%"></i></div>
     {% else %}<b>–</b><span class="mut">au prochain relevé</span>{% endif %}</div>
-  <div class="kpi"><small>Vues Shorts (90 j)</small><b>{{ n(growth.shorts_views) }}</b>
+  <div class="kpi tt"><small>Abonnés TikTok</small>
+    {% if tt.subs is not none %}<b>{{ n(tt.subs) }}</b>
+    <span class="mut">{% if tt.rate is not none %}{{ '%+.1f'|format(tt.rate) }}/jour{% else %}sur {{ n(tt.sub_goal) }}{% endif %}</span>
+    <div class="bar"><i style="width:{{ [tt.sub_pct, 0.5]|max|round(1) }}%"></i></div>
+    {% else %}<b>–</b><span class="mut">{{ 'au prochain relevé' if tt.on else 'via Zernio seulement' }}</span>{% endif %}</div>
+  <div class="kpi"><small>Vues Shorts YT · 90 j</small><b>{{ n(growth.shorts_views) }}</b>
     <span class="mut">{% if fc.views_day %}~{{ n(fc.views_day) }}/jour{% else %}objectif 10 M{% endif %}</span>
     <div class="bar"><i style="width:{{ [growth.shorts_pct, 0.5]|max|round(1) }}%"></i></div></div>
   <div class="kpi"><small>Heures vidéos longues</small><b>{{ growth.hours|round(1) }} h</b>
     <span class="mut">sur 4000 h (12 mois)</span>
     <div class="bar"><i style="width:{{ [growth.hours_pct, 0.5]|max|round(1) }}%"></i></div></div>
-  <div class="kpi"><small>Monétisation</small>
+  <div class="kpi"><small>Monétisation YouTube</small>
     {% if fc.date %}<b>{{ fc.date }}</b><span class="mut">dans ~{{ fc.eta }} j ({{ 'Shorts' if fc.route == 'shorts' else 'vidéos longues' }})</span>
     {% else %}<b>–</b><span class="mut">pas au rythme actuel</span>{% endif %}</div>
 </div>
 <div class="chips">
-  {% if pace.forced %}<span class="chip hot">Forcé : <b>{{ pace.forced }} Shorts/j</b></span>
-  {% elif pace.on %}<span class="chip">Rythme : <b>{{ pace.level }} Shorts/j</b></span>{% endif %}
+  {% if pace.forced %}<span class="chip hot">Forcé : <b>{{ pace.forced }} vidéos/j</b></span>
+  {% elif pace.on %}<span class="chip">Rythme : <b>{{ pace.level }} vidéos/j</b></span>{% endif %}
   {% if boost.on %}<span class="chip hot">Buzz <b>jusqu'au {{ boost.until }}</b></span>{% endif %}
+  <span class="chip">TikTok 30 j : <b>{{ n(tt.views_30) }}</b> vues</span>
   <span class="chip">Seuil IA : <b>{{ min_llm|round|int }}/10</b></span>
   <span class="chip">Clips mesurés : <b>{{ measured }}</b></span>
   {% if mix_on %}<span class="chip">Par jour : <b>{{ mix.per_day.news }}</b> actu · <b>{{ mix.per_day.story }}</b> histoire</span>{% endif %}
@@ -41,13 +47,25 @@
   <div class="seg small" role="group" aria-label="Période">{% for d in (30, 90) %}<button type="button" data-range="{{ d }}" aria-pressed="{{ 'true' if d == 30 else 'false' }}">{{ d }} jours</button>{% endfor %}</div>
 </div>
 <div class="cols three charts">
-  <div class="card chart" data-series="subs" data-kind="line" data-unit="abonnés"><h3>Abonnés</h3><div class="hero"></div><div class="plot"></div></div>
-  <div class="card chart" data-series="views" data-kind="bar" data-unit="vues"><h3>Vues par jour <span class="mut">toute la chaîne</span></h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card chart" data-series="subs" data-kind="line" data-unit="abonnés"><h3>Abonnés YouTube</h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card chart" data-series="views" data-kind="bar" data-unit="vues"><h3>Vues YouTube par jour <span class="mut">toute la chaîne</span></h3><div class="hero"></div><div class="plot"></div></div>
   <div class="card chart" data-series="posts" data-kind="bar" data-unit="vidéos"><h3>Vidéos publiées par jour</h3><div class="hero"></div><div class="plot"></div></div>
 </div>
+<div class="cols three charts tt-charts">
+  <div class="card chart" data-series="tt_subs" data-kind="line" data-unit="abonnés" style="--c:#4fd8e8"><h3>Abonnés TikTok</h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card chart" data-series="tt_views" data-kind="bar" data-unit="vues" style="--c:#4fd8e8"><h3>Vues TikTok par jour <span class="mut">tout le compte</span></h3><div class="hero"></div><div class="plot"></div></div>
+  <div class="card">
+    <h3>TikTok {% if tt.on %}<span class="ok">relié via Zernio</span>{% else %}<span class="mut">stats indisponibles</span>{% endif %}</h3>
+    {% if tt.on %}
+    <p><b>{{ tt.n_30 }}</b> vidéos publiées sur 30 jours, <b>{{ tt.measured }}</b> mesurées · <b>{{ n(tt.views_30) }}</b> vues ({{ 'compte entier' if tt.views_src == 'compte' else 'total de nos vidéos' }}).</p>
+    <p class="mut">Abonnés et vues du compte : relevés par Zernio chaque jour (TikTok a 1 à 2 jours de retard). Vues par vidéo : à chaque relevé des stats.</p>
+    {% if tt.msg %}<p class="err">{{ tt.msg }}</p>{% endif %}
+    {% else %}<p class="mut">Les stats TikTok passent par Zernio : renseigne <code>ZERNIO_API_KEY</code> dans .env (option Analytics de Zernio). Upload-Post ne fournit pas les vues.</p>{% endif %}
+  </div>
+</div>
 <details class="more chart-table"><summary>Voir les chiffres jour par jour</summary>
-  <table class="list"><tr><th>Jour</th><th>Abonnés</th><th>Vues du jour</th><th>Vidéos publiées</th></tr>
-  {% for d in daily|reverse %}{% if d.subs is not none or d.views is not none or d.posts %}<tr><td class="t">{{ d.day }}</td><td data-l="Abonnés">{{ d.subs if d.subs is not none else '–' }}</td><td data-l="Vues du jour">{{ d.views if d.views is not none else '–' }}</td><td data-l="Vidéos publiées">{{ d.posts }}</td></tr>{% endif %}{% endfor %}
+  <table class="list"><tr><th>Jour</th><th>Abonnés</th><th>Vues du jour</th><th>Vidéos publiées</th><th>Abonnés TikTok</th><th>Vues TikTok</th></tr>
+  {% for d in daily|reverse %}{% if d.subs is not none or d.views is not none or d.posts or d.tt_subs is not none or d.tt_views is not none %}<tr><td class="t">{{ d.day }}</td><td data-l="Abonnés">{{ d.subs if d.subs is not none else '–' }}</td><td data-l="Vues du jour">{{ d.views if d.views is not none else '–' }}</td><td data-l="Vidéos publiées">{{ d.posts }}</td><td data-l="Abonnés TikTok">{{ d.tt_subs if d.tt_subs is not none else '–' }}</td><td data-l="Vues TikTok">{{ d.tt_views if d.tt_views is not none else '–' }}</td></tr>{% endif %}{% endfor %}
   </table>
 </details>
 <script type="application/json" id="daily-data">{{ daily|tojson }}</script>
@@ -59,12 +77,12 @@
     <p><b>{{ growth.subs }}</b> abonnés sur {{ growth.sub_goal }}{% if growth.rate is not none %} · <b>{{ '%+.1f'|format(growth.rate) }}</b> par jour (7 derniers jours){% if growth.eta_days %} · 1000 dans ~{{ growth.eta_days }} jours à ce rythme{% endif %}{% endif %}</p>
     {% else %}<p class="mut">Abonnés relevés au prochain relevé des stats (onglet Apprentissage).</p>{% endif %}
   </div>
-  <div class="meter"><p>Vues de nos Shorts sur 90 jours : <b>{{ n(growth.shorts_views) }}</b> / 10 M</p></div>
+  <div class="meter"><p>Vues de nos Shorts YouTube sur 90 jours : <b>{{ n(growth.shorts_views) }}</b> / 10 M</p></div>
   <div class="meter"><p>Heures de visionnage des vidéos longues (12 mois) : <b>{{ growth.hours|round(1) }} h</b> / 4000 h <span class="mut">(seules les compilations comptent)</span></p></div>
 
 </div>
 <div class="card">
-  <h3>Bilan des Shorts publiés</h3>
+  <h3>Bilan des vidéos publiées <span class="mut">YouTube et TikTok</span></h3>
   <div class="verdicts">{% for k, label in verdicts.items() %}<span>{{ label }} <b>{{ counts[k] }}</b></span>{% endfor %}</div>
   {% if burst_effect %}<p class="mut">{{ burst_effect }}</p>{% endif %}
 
@@ -78,7 +96,16 @@
 
 </div>
 <div class="card">
-  <h3>Estimation : quand la chaîne peut gagner de l'argent</h3>
+  <h3>TikTok : programme Creator Rewards {% if tt.eligible %}<span class="ok">seuils atteints</span>{% endif %}</h3>
+  <div class="meter"><p>Abonnés : <b>{{ n(tt.subs or 0) }}</b> / 10 000{% if tt.sub_date %} <span class="mut">· vers le {{ tt.sub_date }} à ce rythme</span>{% endif %}</p><div class="bar tt"><i style="width:{{ [tt.sub_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <div class="meter"><p>Vues sur 30 jours : <b>{{ n(tt.views_30) }}</b> / 100 000</p><div class="bar tt"><i style="width:{{ [tt.views_pct, 0.5]|max|round(1) }}%"></i></div></div>
+  <p>TikTok ne paie que les vidéos de <b>plus d'1 minute</b> : {{ tt.long_n }} sur {{ tt.n_30 }} ce mois-ci (actus, histoires), {{ n(tt.long_views) }} vues. Revenus estimés si le compte était accepté : ~<b>{{ '%.0f'|format(tt.month) }} € par mois</b> <span class="mut">(entre {{ '%.0f'|format(tt.month/2) }} et {{ '%.0f'|format(tt.month*2) }} €)</span>.</p>
+  <details class="more"><summary>Règles et hypothèses</summary>
+    <p class="mut">Creator Rewards : 10 000 abonnés, 100 000 vues sur les 30 derniers jours, compte de plus de 30 jours et titulaire majeur, vidéos originales de plus d'1 minute. Seules les vues « qualifiées » (plus de 5 s, depuis le fil Pour toi, hors fraude) sont payées. Estimation : {{ tt.rpm }} € pour 1000 vues (réglable : RPM_TIKTOK). Les clips de streamers peuvent être refusés comme contenu non original.</p>
+  </details>
+</div>
+<div class="card">
+  <h3>Estimation : quand la chaîne YouTube peut gagner de l'argent</h3>
   <p>{% if fc.date %}Monétisation possible vers le <b>{{ fc.date }}</b> (dans ~{{ fc.eta }} jours).{% else %}Pas de monétisation au rythme actuel.{% endif %} Revenus si la chaîne était monétisée aujourd'hui : ~<b>{{ '%.0f'|format(fc.month_now) }} € par mois</b>.</p>
   <details class="more">
     <summary>Détail du calcul</summary>
@@ -97,8 +124,20 @@
 </section>
 
 {# ---------- Formats ---------- #}
-<section class="card panel" data-tab="formats">
-  <h3>Par format</h3>
+<section class="panel" data-tab="formats">
+<div class="card">
+  <h3>YouTube et TikTok <span class="mut">30 derniers jours</span></h3>
+  <table class="list">
+    <tr><th>Plateforme</th><th>Vidéos</th><th>Mesurées</th><th>Vues</th><th>Vues médianes</th><th>Likes</th><th>Commentaires</th></tr>
+    {% for k, v in plat.items() %}
+    <tr><td class="t">{{ v.label }}</td><td data-l="Vidéos">{{ v.n }}</td><td data-l="Mesurées">{{ v.measured }}</td><td data-l="Vues">{{ n(v.views) }}</td>
+      <td data-l="Vues médianes">{{ n(v.median) if v.median is not none else '–' }}</td><td data-l="Likes">{{ n(v.likes) }}</td><td data-l="Commentaires">{{ n(v.comments) }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if not tt.on %}<p class="mut">TikTok : vues relevées seulement avec Zernio (ZERNIO_API_KEY).</p>{% endif %}
+</div>
+<div class="card">
+  <h3>Par format <span class="mut">Shorts YouTube</span></h3>
   <p class="mut">Shorts YouTube des {{ mix_days|round|int }} derniers jours, publiés depuis au moins 24 h. Abonnés gagnés : YouTube Analytics (1 à 2 jours de retard).</p>
   <table class="list">
     <tr><th>Format</th><th>Vidéos</th><th>Vues médianes</th><th>Vues totales</th><th>Regardé</th><th>Likes · Comm. · Partages</th><th>Interactions / 1000 vues</th><th>Abonnés gagnés</th><th>Abonnés / 1000 vues</th></tr>
@@ -117,18 +156,20 @@
     <p>Réponses de la chaîne aux commentaires : {% if not replies_on %}<span class="mut">coupées (COMMENT_REPLIES=false)</span>{% elif can_comment %}<b class="ok">actives</b>, {{ replies_today }} aujourd'hui (max {{ reply_max }}){% else %}<b class="err">à activer</b> (même autorisation){% endif %} · Playlists par streamer : {% if playlists %}{{ playlists|length }} ({{ playlists|join(', ') }}){% elif can_comment %}<span class="mut">créées au prochain envoi</span>{% else %}<span class="mut">à activer (même autorisation)</span>{% endif %}.</p>
     {% if sub_url %}<p class="mut">Lien « abonne-toi » ajouté aux descriptions : <a href="{{ sub_url }}" target="_blank">{{ sub_url }}</a></p>{% endif %}
   </details>
+</div>
 </section>
 
 {# ---------- Pilotage ---------- #}
 <section class="panel masonry" data-tab="pilotage">
+<p class="mut scope">Ces réglages valent pour <b>YouTube et TikTok</b> : chaque plateforme a son propre compteur {% set lv = pace.forced or pace.level %}{% if lv %}({{ lv }} vidéos/jour = jusqu'à {{ lv }} sur YouTube et {{ lv }} sur TikTok){% endif %}. Seuls le rythme auto et la vidéo de la semaine se basent sur YouTube.</p>
 <div class="card">
   <h3>Rythme de publication</h3>
-  {% if pace.forced %}<p class="ok"><b>Forcé à {{ pace.forced }} Shorts par jour jusqu'au {{ pace.forced_until }}</b>, sans frein automatique. Ensuite, le rythme auto reprend tout seul{% if pace.on %} ({{ pace.level }}/jour){% endif %}.</p>{% endif %}
+  {% if pace.forced %}<p class="ok"><b>Forcé à {{ pace.forced }} vidéos par jour jusqu'au {{ pace.forced_until }}</b>, sans frein automatique. Ensuite, le rythme auto reprend tout seul{% if pace.on %} ({{ pace.level }}/jour){% endif %}.</p>{% endif %}
   {% if pace.on %}
-  <p>{% if pace.forced %}Rythme auto (en pause pendant le forçage){% else %}Aujourd'hui{% endif %} : au plus <b>{{ pace.level }} Shorts</b> (entre {{ pace.min }} et {{ pace.max }} selon les vues).</p>
-  {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} Shorts par jour (DAILY_CAP).</p>{% endif %}
+  <p>{% if pace.forced %}Rythme auto (en pause pendant le forçage){% else %}Aujourd'hui{% endif %} : au plus <b>{{ pace.level }} vidéos</b> par plateforme (entre {{ pace.min }} et {{ pace.max }} selon les vues des Shorts YouTube).</p>
+  {% else %}<p class="mut">Rythme auto coupé (PACE=false) : au plus {{ pace.level or "∞" }} vidéos par jour (DAILY_CAP).</p>{% endif %}
   <form method="post" action="/pace" class="row">
-    <span>Forcer</span> <input type="number" min="1" max="50" name="level" value="{{ pace.forced or 16 }}"> <span>Shorts/jour pendant</span>
+    <span>Forcer</span> <input type="number" min="1" max="50" name="level" value="{{ pace.forced or 16 }}"> <span>vidéos/jour pendant</span>
     <input type="number" min="1" max="30" step="0.5" name="days" value="3"> <span>jours</span>
     <button name="action" value="force">Forcer</button>
     {% if pace.forced %}<button class="sec" name="action" value="auto">Reprendre le rythme auto</button>{% endif %}
@@ -138,17 +179,17 @@
     <summary>Comment le rythme s'ajuste</summary>
     <p>Le plafond monte de 2 quand les clips gardent leurs vues à 24 h, redescend si elles baissent, et revient à {{ pace.min }} si elles s'effondrent (signe que YouTube voit la chaîne comme du spam).</p>
     <p class="mut">À ce rythme depuis le {{ pace.since }}{% if pace.ref %} · référence : {{ pace.ref|round|int }} vues à 24 h par clip GTA{% endif %}{% if pace.reason %} · dernier point : {{ pace.reason }}{% endif %}.</p>
-    {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} Shorts/jour</div>{% endfor %}
+    {% for h in pace.history[:5] %}<div class="mut">{{ h.at }} · {{ h['from'] }} → {{ h.to }} vidéos/jour</div>{% endfor %}
   </details>
   {% endif %}
 
 </div>
 <div class="card">
   <h3>Mode buzz</h3>
-  {% if boost.on %}<p class="ok"><b>En cours jusqu'au {{ boost.until }}</b> : {{ boost.level }} Shorts par jour, note IA minimum {{ boost.min_llm }}, pas de seuil « top % », relecture IA sans attente. Retour au normal tout seul à la fin.</p>
-  {% else %}<p class="mut">À fond pendant quelques jours (week-end, trailer…) : plus de Shorts, note minimale abaissée, puis retour au normal tout seul.</p>{% endif %}
+  {% if boost.on %}<p class="ok"><b>En cours jusqu'au {{ boost.until }}</b> : {{ boost.level }} vidéos par jour, note IA minimum {{ boost.min_llm }}, pas de seuil « top % », relecture IA sans attente. Retour au normal tout seul à la fin.</p>
+  {% else %}<p class="mut">À fond pendant quelques jours (week-end, trailer…) : plus de vidéos, note minimale abaissée, puis retour au normal tout seul.</p>{% endif %}
   <form method="post" action="/boost" class="row">
-    <input type="number" min="1" max="50" name="level" value="{{ boost.level }}"> <span>Shorts/jour, note mini</span>
+    <input type="number" min="1" max="50" name="level" value="{{ boost.level }}"> <span>vidéos/jour, note mini</span>
     <input type="number" min="0" max="10" step="0.5" name="min_llm" value="{{ boost.min_llm }}"> <span>pendant</span>
     <input type="number" min="0.5" max="14" step="0.5" name="days" value="3"> <span>jours</span>
     <button name="action" value="on">{% if boost.on %}Relancer{% else %}Lancer{% endif %}</button>
@@ -157,12 +198,12 @@
 
 </div>
 <div class="card">
-  <h3>Seuil de publication</h3>
+  <h3>Seuil de publication <span class="mut">YouTube et TikTok</span></h3>
   <p>Ne partent tout seuls que les clips notés au moins <b>{{ min_llm|round|int }}/10</b> par l'IA (avant et après relecture){% if top_pct %} et dans les <b>{{ top_pct|round|int }} % meilleurs</b> de la semaine{% if bar is not none %} (score ≥ {{ '%.2f'|format(bar) }}){% else %} (seuil relatif actif dès qu'il y a assez de clips pour comparer){% endif %}{% endif %}. Les autres restent dans <a href="/clips">Clips</a>, publiables à la main.</p>
 
 </div>
 <div class="card">
-  <h3>Vidéo de la semaine</h3>
+  <h3>Vidéo de la semaine <span class="mut">YouTube</span></h3>
   <p><b>{{ compil.per_week }} fois par semaine</b>, chaque {{ compil.when }}, ~{{ compil.target_min }} min en 16:9. {% if not compil.on %}<b class="err">En pause.</b>{% endif %}</p>
   {% for v in compil.last %}<div class="mut">{{ v.created_at|local }} · {{ v.title }} · {{ v.status }}{% if v.status == 'compiling' %} ({{ v.progress|round|int }} %){% endif %}{% if v.url %} · <a href="{{ v.url }}" target="_blank">voir</a>{% endif %}{% if v.error %} · {{ v.error }}{% endif %}</div>{% endfor %}
   {% if compil.requested %}<p><b>Vidéo demandée</b> : {% if compil.busy %}elle démarre dès que le montage en cours est fini{% else %}le montage démarre dans moins d'une minute{% endif %}, l'avancement s'affiche ici (recharge la page).</p>{% endif %}
@@ -194,7 +235,7 @@
   <form method="post" action="/stats/refresh" style="margin-top:12px"><button>Relever les stats et analyser maintenant</button></form>
   {% if yt_analytics_error %}<p class="err">Rétention YouTube indisponible : {{ yt_analytics_error }}<br>Vérifie que « YouTube Analytics API » est activée dans la console Google (même projet que l'envoi), puis reconnecte YouTube dans <a href="/accounts">Comptes</a>. Les chiffres arrivent avec 1 à 2 jours de retard.</p>{% endif %}
   {% if yt_connected and not yt_analytics %}<p class="mut">Pour la rétention YouTube (% regardé) : active « YouTube Analytics API » dans la console Google puis reconnecte YouTube dans <a href="/accounts">Comptes</a>.</p>{% endif %}
-  {% if not tt_stats %}<p class="mut">Vues TikTok : ajoute le scope <code>video.list</code> à l'app TikTok, mets <code>TIKTOK_STATS=true</code> dans .env puis reconnecte TikTok.</p>{% endif %}
+  {% if not tt_stats and not tt.on %}<p class="mut">Vues TikTok : renseigne <code>ZERNIO_API_KEY</code> (le plus simple), ou ajoute le scope <code>video.list</code> à l'app TikTok, mets <code>TIKTOK_STATS=true</code> dans .env puis reconnecte TikTok.</p>{% endif %}
 
 </div>
 <div class="card">
@@ -293,7 +334,8 @@
       if (pts.length > 1) el('polyline', {points: pts.map(function (p) { return p.join(','); }).join(' '), class: 'gapline'}, svg);
       var area = 'M' + pts[0][0] + ',' + (T + h) + ' L' + pts.map(function (p) { return p.join(','); }).join(' L') + ' L' + pts[pts.length - 1][0] + ',' + (T + h) + 'Z';
       var defs = el('defs', {}, svg), grad = el('linearGradient', {id: 'ga-' + key, x1: 0, x2: 0, y1: 0, y2: 1}, defs);
-      el('stop', {offset: '0', 'stop-color': '#ffd23f', 'stop-opacity': '.22'}, grad); el('stop', {offset: '1', 'stop-color': '#ffd23f', 'stop-opacity': '0'}, grad);
+      var c = getComputedStyle(card).getPropertyValue('--c').trim() || '#ffd23f';
+      el('stop', {offset: '0', 'stop-color': c, 'stop-opacity': '.22'}, grad); el('stop', {offset: '1', 'stop-color': c, 'stop-opacity': '0'}, grad);
       el('path', {d: area, fill: 'url(#ga-' + key + ')'}, svg);
       segs.forEach(function (s) { if (s.length > 1) el('polyline', {points: s.map(function (p) { return p.join(','); }).join(' '), class: 'line'}, svg); });
       var lp = pts[pts.length - 1]; el('circle', {cx: lp[0], cy: lp[1], r: 4, class: 'dot'}, svg);

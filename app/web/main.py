@@ -838,7 +838,7 @@ def _stats_page(request: Request, refreshing: bool):
         "top_pct": get_settings().publish_top_pct, "experiments": experiments.summary(perf),
         "exp_on": get_settings().experiments, "exp_rate": get_settings().experiment_rate,
         "exp_min": get_settings().experiment_min, "growth": (gp := growth.progress()), "fc": growth.forecast(gp),
-        "kinds": growth.by_kind(), "daily": growth.daily(90),
+        "kinds": growth.by_kind(), "daily": growth.daily(90), "tt": growth.tiktok_status(), "plat": growth.by_platform(30),
         "mix": growth.mix(), "mix_on": get_settings().growth_mix, "mix_days": get_settings().mix_days,
         "compil": compil.status(), "sub_url": growth.subscribe_url(), "can_comment": youtube.can_comment(),
         "comments_on": get_settings().first_comment, "pace": pace.status(), "boost": boost.status(),
