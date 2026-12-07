@@ -885,6 +885,18 @@ def compil_settings(action: str = Form(...)):
     return back("/stats")
 
 
+@app.post("/stats/tiktok")
+def stats_tiktok(subs: str = Form(""), views30: str = Form("")):
+    """Saisie manuelle des chiffres Creator Rewards lus dans l'appli TikTok (abonnés, vues sur 30 jours)."""
+    def num(x: str) -> int | None:
+        x = "".join(ch for ch in x if ch.isdigit())
+        return int(x) if x else None
+    if num(subs) is None and num(views30) is None:
+        raise HTTPException(400, "Rien à enregistrer")
+    growth.tiktok_manual(num(subs), num(views30))
+    return back("/stats")
+
+
 @app.post("/stats/refresh")
 def stats_refresh(tasks: BackgroundTasks):
     tasks.add_task(learning.run, True)
