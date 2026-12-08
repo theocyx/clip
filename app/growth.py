@@ -522,7 +522,10 @@ def tiktok_snapshot() -> int:
     res = tiktok.zernio_insights()
     hist = tiktok_history()
     for d, v in res["days"].items():
-        hist[d] = {**hist.get(d, {}), **v}
+        old = hist.get(d, {})
+        hist[d] = {**old, **v}
+        if old.get("subs_man") is not None:  # un chiffre saisi depuis l'appli prime sur Zernio (souvent 0)
+            hist[d]["subs"] = old["subs_man"]
     platforms._put(TT_HIST_KEY, json.dumps(dict(sorted(hist.items())[-400:])))
     platforms._put(TT_MSG_KEY, " · ".join(res["missing"]))
     return len(res["days"])
@@ -535,7 +538,7 @@ def tiktok_manual(subs: int | None, views30: int | None) -> None:
     hist = tiktok_history()
     row = dict(hist.get(today, {}))
     if subs is not None:
-        row["subs"] = max(0, int(subs))
+        row["subs"] = row["subs_man"] = max(0, int(subs))
     if views30 is not None:
         row["views30"] = max(0, int(views30))
     row["manual"] = True
@@ -571,7 +574,9 @@ def tiktok_status() -> dict:
     cfg = get_settings()
     hist = tiktok_history()
     days = sorted(hist)
-    subs_days = [d for d in days if hist[d].get("subs") is not None]
+    # Zernio renvoie parfois 0 abonné (statistique TikTok indisponible) : seul un 0 saisi à la main compte
+    subs_days = [d for d in days if hist[d].get("subs") is not None
+                 and (hist[d]["subs"] > 0 or hist[d].get("subs_man") is not None)]
     subs = hist[subs_days[-1]]["subs"] if subs_days else None
     rate = None
     if len(subs_days) >= 2:
@@ -593,6 +598,8 @@ def tiktok_status() -> dict:
     if man:  # chiffre officiel lu dans l'appli TikTok, plus fiable que notre estimation
         views_30, views_src = int(hist[man[-1]]["views30"]), "appli"
         man_date = datetime.fromisoformat(man[-1]).strftime("%d/%m")
+    man_subs_days = [d for d in days if hist[d].get("subs_man") is not None]
+    man_views_days = [d for d in days if hist[d].get("views30") is not None]
     last7 = [hist[d]["views"] for d in days if d > week and hist[d].get("views") is not None]
     views_day = sum(last7) / 7 if last7 else views_30 / 30
     # fenêtre glissante : à rythme constant r, les vues 30 j tendent vers 30·r ; atteignable seulement si 30·r ≥ 100 000
@@ -601,7 +608,9 @@ def tiktok_status() -> dict:
     sub_eta = 0 if subs is not None and subs >= TT_SUB_GOAL else (
         int((TT_SUB_GOAL - subs) / rate) + 1 if subs is not None and rate and rate > 0 else None)
     today = datetime.now(ZoneInfo(cfg.timezone)).date()
-    return {"on": tiktok.via_zernio(), "subs": subs, "rate": rate, "views_30": views_30,
+    return {"on": tiktok.via_zernio(), "subs": subs, "rate": rate,
+            "man_subs": hist[man_subs_days[-1]]["subs_man"] if man_subs_days else None,
+            "man_views30": hist[man_views_days[-1]]["views30"] if man_views_days else None, "views_30": views_30,
             "views_src": views_src, "man_date": man_date, "views_day": views_day,
             "views_need": TT_VIEWS_GOAL / 30, "views_eta": views_eta,
             "views_date": (today + timedelta(days=views_eta)).strftime("%d/%m/%Y") if views_eta else None, "measured": len([x for x, _ in posts if x.id in last]),

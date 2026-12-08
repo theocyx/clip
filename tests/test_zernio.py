@@ -191,3 +191,47 @@ def test_tiktok_manual_entry_and_views_eta():
     r = client.get("/stats")
     assert r.status_code == 200 and "chiffre TikTok saisi le" in r.text and "2 100" in r.text
     platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+
+
+def test_zernio_date_range_max_88_days(monkeypatch):
+    from datetime import date
+
+    _on(monkeypatch)
+    monkeypatch.setattr(httpx, "Client", _StatsClient)
+    _Client.calls.clear()
+    _StatsClient.pages = [(200, {"metrics": {}}), (200, {"posts": []})]
+    tiktok.zernio_insights(365)
+    tiktok.zernio_stats(["x"], days=365)
+    for _m, _u, _h, p in [c for c in _Client.calls if "fromDate" in (c[3] or {})]:
+        assert (date.fromisoformat(p["toDate"]) - date.fromisoformat(p["fromDate"])).days <= 88
+
+
+def test_manual_subs_beat_zernio_zero(monkeypatch):
+    import json
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app import growth, platforms
+    from app.config import get_settings
+    _on(monkeypatch)
+    monkeypatch.setattr(httpx, "Client", _StatsClient)
+    platforms._put(growth.TT_HIST_KEY, "")
+    growth.tiktok_manual(1948, None)
+    today = datetime.now(ZoneInfo(get_settings().timezone)).date().isoformat()
+    _StatsClient.pages = [(200, {"metrics": {"follower_count": {"values": [
+        {"date": "2026-11-20", "value": 0}, {"date": today, "value": 0}]}}})]
+    growth.tiktok_snapshot()
+    st = growth.tiktok_status()
+    assert st["subs"] == 1948 and st["man_subs"] == 1948
+
+    from fastapi.testclient import TestClient
+
+    from app.web import main, mfa
+    client = TestClient(main.app)
+    client.cookies.set(mfa.SESSION_COOKIE, mfa.make_token("session", 3600))
+    r = client.post("/stats/tiktok", data={"subs": "", "views30": ""})
+    assert r.status_code == 400 and "charset=utf-8" in r.headers["content-type"]
+    assert r.json()["detail"] == "Rien à enregistrer"
+    page = client.get("/stats").text
+    assert 'value="1948"' in page and 'id="tt-form"' in page
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
