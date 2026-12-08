@@ -276,6 +276,10 @@ def _zernio_metrics(a: dict) -> dict:
             "comments": _num(a.get("comments")), "shares": _num(a.get("shares"))}
 
 
+# Zernio refuse une plage de plus de 89 jours : toDate - fromDate ≤ 88 jours
+ZERNIO_MAX_DAYS = 88
+
+
 def zernio_stats(ids: list[str], days: int = 60, pages: int = 10) -> dict[str, dict]:
     """Vues, likes, commentaires, partages des vidéos TikTok publiées par Zernio (GET /analytics, une liste par
     page plutôt qu'un appel par vidéo). `ids` : identifiants TikTok ou Zernio enregistrés à l'envoi."""
@@ -284,7 +288,8 @@ def zernio_stats(ids: list[str], days: int = 60, pages: int = 10) -> dict[str, d
     want, out = set(ids), {}
     if not want:
         return out
-    params = {"platform": "tiktok", "limit": 100, "fromDate": (date.today() - timedelta(days=days)).isoformat(),
+    params = {"platform": "tiktok", "limit": 100,
+              "fromDate": (date.today() - timedelta(days=min(ZERNIO_MAX_DAYS, days))).isoformat(),
               "toDate": date.today().isoformat()}
     if get_settings().zernio_account_id:
         params["accountId"] = get_settings().zernio_account_id
@@ -312,7 +317,7 @@ def zernio_stats(ids: list[str], days: int = 60, pages: int = 10) -> dict[str, d
     return out
 
 
-def zernio_insights(days: int = 89) -> dict:
+def zernio_insights(days: int = ZERNIO_MAX_DAYS) -> dict:
     """Abonnés et vues du compte TikTok jour par jour (Zernio, GET /analytics/tiktok/account-insights).
     Renvoie {"days": {date: {"subs", "views"}}, "missing": [messages]} ; TikTok a 1 à 2 jours de retard."""
     from datetime import date, timedelta
@@ -321,7 +326,7 @@ def zernio_insights(days: int = 89) -> dict:
         account = get_settings().zernio_account_id or zernio_account(http)["_id"]
         r = http.get(f"{ZERNIO}/analytics/tiktok/account-insights", headers=_zernio_headers(), params={
             "accountId": account, "metrics": "follower_count,video_views,likes", "metricType": "time_series",
-            "fromDate": (date.today() - timedelta(days=min(89, days))).isoformat(), "toDate": date.today().isoformat()})
+            "fromDate": (date.today() - timedelta(days=min(ZERNIO_MAX_DAYS, days))).isoformat(), "toDate": date.today().isoformat()})
     if r.status_code == 402:
         raise RuntimeError("Zernio : l'option Analytics n'est pas incluse dans l'abonnement")
     if r.status_code == 412:

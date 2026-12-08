@@ -74,6 +74,15 @@ templates.env.filters["local"] = _local_time
 def _to_login(request: Request, _exc: LoginRequired):
     nxt = request.url.path + (f"?{request.url.query}" if request.url.query else "")
     return RedirectResponse(f"/login?next={quote(nxt)}", status_code=303)
+
+
+@app.exception_handler(HTTPException)
+def _http_error(_request: Request, exc: HTTPException):
+    """Erreurs en JSON avec charset UTF-8 : sans lui, Safari iPhone affiche « Ã  » à la place de « à »."""
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None),
+                        media_type="application/json; charset=utf-8")
+
+
 _oauth_states: dict[str, dict] = {}
 
 

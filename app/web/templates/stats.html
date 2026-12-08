@@ -100,11 +100,29 @@
   <div class="meter"><p>Abonnés : <b>{{ n(tt.subs or 0) }}</b> / 10 000{% if tt.sub_date %} <span class="mut">· vers le {{ tt.sub_date }} à ce rythme</span>{% endif %}</p><div class="bar tt"><i style="width:{{ [tt.sub_pct, 0.5]|max|round(1) }}%"></i></div></div>
   <div class="meter"><p>Vues sur 30 jours : <b>{{ n(tt.views_30) }}</b> / 100 000 <span class="mut">· {% if tt.views_src == 'appli' %}chiffre TikTok saisi le {{ tt.man_date }}{% else %}estimation ({{ tt.views_src }}){% endif %}{% if tt.views_date %} · seuil vers le {{ tt.views_date }} à ce rythme{% endif %}</span></p><div class="bar tt"><i style="width:{{ [tt.views_pct, 0.5]|max|round(1) }}%"></i></div></div>
   <p>Rythme : ~<b>{{ n(tt.views_day) }} vues/jour</b> ; il en faut ~{{ n(tt.views_need) }}/jour pour tenir 100 000 sur 30 jours{% if tt.views_eta is none %} <span class="mut">(×{{ '%.0f'|format(tt.views_need / [tt.views_day, 1]|max) }} à faire)</span>{% endif %}.</p>
-  <form method="post" action="/stats/tiktok" class="row">
-    <input name="subs" inputmode="numeric" placeholder="Abonnés (appli TikTok)" style="max-width:190px">
-    <input name="views30" inputmode="numeric" placeholder="Vues 30 j (appli TikTok)" style="max-width:190px">
+  <form method="post" action="/stats/tiktok" class="row" id="tt-form">
+    <input name="subs" inputmode="numeric" placeholder="Abonnés (appli TikTok)" style="max-width:190px" value="{{ tt.man_subs if tt.man_subs is not none else '' }}">
+    <input name="views30" inputmode="numeric" placeholder="Vues 30 j (appli TikTok)" style="max-width:190px" value="{{ tt.man_views30 if tt.man_views30 is not none else '' }}">
     <button>Mettre à jour</button>
   </form>
+  <p class="mut" id="tt-msg" role="status" hidden></p>
+  <script>
+  (function () {
+    var f = document.getElementById("tt-form"), msg = document.getElementById("tt-msg");
+    function say(t) { msg.textContent = t; msg.hidden = false; }
+    f.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!/\d/.test(f.subs.value + f.views30.value)) { say("Remplis au moins un des deux chiffres."); return; }
+      var b = f.querySelector("button"); b.disabled = true; say("Enregistrement…");
+      fetch(f.action, {method: "POST", body: new URLSearchParams(new FormData(f)), headers: {"Accept": "application/json"}})
+        .then(function (r) {
+          if (r.ok) { location.reload(); return; }
+          return r.json().then(function (j) { say(j.detail || "Erreur"); }, function () { say("Erreur " + r.status); });
+        }, function () { say("Pas de connexion au serveur."); })
+        .finally(function () { b.disabled = false; });
+    });
+  })();
+  </script>
   <p class="mut">Recopie les chiffres de l'écran TikTok « Programme de récompenses » si Zernio ne les donne pas : ils servent aux jauges et au rythme d'abonnés.</p>
   <p>TikTok ne paie que les vidéos de <b>plus d'1 minute</b> : {{ tt.long_n }} sur {{ tt.n_30 }} ce mois-ci (actus, histoires), {{ n(tt.long_views) }} vues. Revenus estimés si le compte était accepté : ~<b>{{ '%.0f'|format(tt.month) }} € par mois</b> <span class="mut">(entre {{ '%.0f'|format(tt.month/2) }} et {{ '%.0f'|format(tt.month*2) }} €)</span>.</p>
   <details class="more"><summary>Règles et hypothèses</summary>
