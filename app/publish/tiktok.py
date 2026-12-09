@@ -78,7 +78,7 @@ def _zernio_tiktok(post: dict) -> dict:
 
 def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
     """Envoi direct (URL présignée) puis publication immédiate, suivi jusqu'à ~15 min.
-    Renvoie l'identifiant de la vidéo TikTok."""
+    Renvoie l'identifiant du post Zernio (sert ensuite à relever les stats)."""
     s = get_settings()
     headers = _zernio_headers()
     with httpx.Client(timeout=120) as http:
@@ -111,7 +111,9 @@ def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int =
             tk = _zernio_tiktok(post)
             status = tk.get("status") or post.get("status")
             if status == "published":
-                return str(tk.get("platformPostId") or pid)
+                # l'id Zernio : le platformPostId donné à la publication (« v_pub_url~v2.… ») n'est pas l'id
+                # définitif de la vidéo, et les stats Zernio ne le reconnaissent pas
+                return str(pid or tk.get("platformPostId"))
             if status in ("failed", "cancelled"):
                 err = tk.get("errorMessage") or data.get("error") or status
                 raise RuntimeError(f"Zernio TikTok : {err}")
@@ -313,6 +315,47 @@ def zernio_stats(ids: list[str], days: int = 60, pages: int = 10) -> dict[str, d
                     out[k] = _zernio_metrics(metrics)
             pg = data.get("pagination") or {}
             if not items or page >= _num(pg.get("pages") or pg.get("totalPages") or page) or want <= set(out):
+                break
+    return out
+
+
+def _zernio_when(it: dict):
+    from datetime import datetime, timezone
+    plats = [x for x in it.get("platformAnalytics") or it.get("platforms") or [] if x.get("platform", "tiktok") == "tiktok"]
+    for raw in [it.get("publishedAt")] + [x.get("publishedAt") for x in plats] + [it.get("scheduledFor"), it.get("createdAt")]:
+        if raw:
+            try:
+                dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).replace(tzinfo=None)
+    return None
+
+
+def zernio_posts(days: int = 60, pages: int = 10) -> list[tuple[str, object]]:
+    """[(id Zernio, date de publication UTC naïve)] des vidéos TikTok publiées par Zernio."""
+    from datetime import date, timedelta
+
+    params = {"platform": "tiktok", "limit": 100,
+              "fromDate": (date.today() - timedelta(days=min(ZERNIO_MAX_DAYS, days))).isoformat(),
+              "toDate": date.today().isoformat()}
+    if get_settings().zernio_account_id:
+        params["accountId"] = get_settings().zernio_account_id
+    out = []
+    with httpx.Client(timeout=60) as http:
+        for page in range(1, pages + 1):
+            r = http.get(f"{ZERNIO}/analytics", headers=_zernio_headers(), params={**params, "page": page})
+            if r.status_code >= 400:
+                raise RuntimeError(f"Zernio liste des posts : HTTP {r.status_code} {r.text[:200]}")
+            data = r.json()
+            items = data.get("posts") or []
+            for it in items:
+                zid = it.get("latePostId") or it.get("_id")
+                when = _zernio_when(it)
+                if zid and when:
+                    out.append((str(zid), when))
+            pg = data.get("pagination") or {}
+            if not items or page >= _num(pg.get("pages") or pg.get("totalPages") or page):
                 break
     return out
 

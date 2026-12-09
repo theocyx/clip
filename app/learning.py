@@ -121,6 +121,38 @@ SHORTS = ("youtube", "tiktok")  # plateformes comparées entre elles (les vidéo
 CREDS = {"youtube_long": "youtube"}
 
 
+def relink_tiktok(posts: list[Post], max_gap_min: float = 20) -> int:
+    """Anciens envois Zernio enregistrés avec un id provisoire (« v_pub_url~v2.… ») que les stats ne reconnaissent
+    pas : on les relie au post Zernio publié au même moment. Renvoie le nombre de publications corrigées."""
+    todo = [p for p in posts if p.platform == "tiktok" and (p.remote_id.startswith("v_pub_url") or p.remote_id.isdigit())]
+    if not todo or not tiktok.via_zernio():
+        return 0
+    try:
+        remote = tiktok.zernio_posts(days=get_settings().stats_days)
+    except Exception as e:
+        log.warning("TikTok : liste Zernio indisponible : %s", e)
+        return 0
+    known = {p.remote_id for p in posts}
+    free = [(zid, when) for zid, when in remote if zid not in known]
+    fixed = 0
+    with db.session() as s:
+        for p in sorted(todo, key=lambda x: x.published_at or now()):
+            if not p.published_at or not free:
+                continue
+            zid, when = min(free, key=lambda x: abs((x[1] - p.published_at).total_seconds()))
+            if abs((when - p.published_at).total_seconds()) > max_gap_min * 60:
+                continue
+            free.remove((zid, when))
+            row = s.get(Post, p.id)
+            row.remote_id = p.remote_id = zid
+            s.add(row)
+            fixed += 1
+        s.commit()
+    if fixed:
+        log.info("TikTok : %d publication(s) reliée(s) à Zernio pour les stats", fixed)
+    return fixed
+
+
 def fetch_stats() -> int:
     """Enregistre un relevé pour chaque publication des `stats_days` derniers jours. Renvoie le nombre de relevés."""
     cfg = get_settings()
@@ -128,6 +160,7 @@ def fetch_stats() -> int:
     with db.session() as s:
         posts = s.exec(select(Post).where(Post.status == "published", Post.remote_id != "",
                                           Post.published_at >= since)).all()
+    relink_tiktok(posts)
     added = 0
     for platform, (configured, fetch) in FETCHERS.items():
         mine = {p.remote_id: p for p in posts if p.platform == platform}
