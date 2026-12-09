@@ -596,8 +596,11 @@ def tiktok_status() -> dict:
     secs = _clip_seconds([x.clip_id for x, _ in posts])
     post_views = sum(last[x.id].views for x, _ in posts if x.id in last)
     long_views = sum(last[x.id].views for x, _ in posts if x.id in last and secs.get(x.clip_id, 0) >= 60)
-    views_30 = int(sum(acc_views)) if acc_views else int(post_views)
-    views_src = "compte" if acc_views else "vidéos"
+    # le chiffre du compte Zernio est souvent en retard : on garde le plus grand des deux
+    views_30 = max(int(sum(acc_views)) if acc_views else 0, int(post_views))
+    views_src = "compte" if acc_views and sum(acc_views) >= post_views else "vidéos"
+    first_post = min((x.published_at for x, _ in posts if x.published_at and x.id in last), default=None)
+    span = min(30.0, max(1.0, (now() - first_post).total_seconds() / 86400)) if first_post else 30.0
     week = (datetime.now(ZoneInfo(cfg.timezone)).date() - timedelta(days=7)).isoformat()
     man = [d for d in days if hist[d].get("views30") is not None and d > week]
     man_date = None
@@ -607,7 +610,7 @@ def tiktok_status() -> dict:
     man_subs_days = [d for d in days if hist[d].get("subs_man") is not None]
     man_views_days = [d for d in days if hist[d].get("views30") is not None]
     last7 = [hist[d]["views"] for d in vdays if d > week and first and d > first]
-    views_day = sum(last7) / len(last7) if last7 else views_30 / 30
+    views_day = sum(last7) / len(last7) if last7 and views_src == "compte" else views_30 / span
     # fenêtre glissante : à rythme constant r, les vues 30 j tendent vers 30·r ; atteignable seulement si 30·r ≥ 100 000
     views_eta = 0 if views_30 >= TT_VIEWS_GOAL else (
         min(30, int((TT_VIEWS_GOAL - views_30) / views_day) + 1) if views_day * 30 >= TT_VIEWS_GOAL else None)
