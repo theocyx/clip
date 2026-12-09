@@ -469,6 +469,13 @@ def run() -> dict:
     return update_mix()
 
 
+def _tt_day_views(account, videos):
+    """Vues TikTok du jour : le compte Zernio (en retard, souvent 0 les derniers jours) ou la somme des vidéos."""
+    if videos is None:
+        return account
+    return max(account or 0, round(videos))
+
+
 def daily(days: int = 90) -> list[dict]:
     """Courbes de la page Stats, jour par jour (heure locale) sur les `days` derniers jours :
     abonnés (relevé de la chaîne), vues gagnées dans la journée (écart du compteur de la chaîne, réparti
@@ -497,13 +504,14 @@ def daily(days: int = 90) -> list[dict]:
         posts[d] = posts.get(d, 0) + 1
     out = []
     tt = tiktok_history()
+    tt_gain = tiktok_video_gains(days)
     for i in range(days):
         d = (start + timedelta(days=i)).isoformat()
         h = hist.get(d)
         t = tt.get(d) or {}
         out.append({"day": d, "subs": h["subs"] if h else None,
                     "views": round(gained[d]) if d in gained else None, "posts": posts.get(d, 0),
-                    "tt_subs": t.get("subs"), "tt_views": t.get("views")})
+                    "tt_subs": t.get("subs"), "tt_views": _tt_day_views(t.get("views"), tt_gain.get(d))})
     return out
 
 
@@ -529,6 +537,43 @@ def tiktok_snapshot() -> int:
     platforms._put(TT_HIST_KEY, json.dumps(dict(sorted(hist.items())[-400:])))
     platforms._put(TT_MSG_KEY, " · ".join(res["missing"]))
     return len(res["days"])
+
+
+def tiktok_video_gains(days: int = 90) -> dict[str, float]:
+    """Vues TikTok gagnées par jour (heure locale), calculées à partir des relevés de chaque vidéo : le compte
+    Zernio a 1 à 2 jours de retard, les vidéos sont relevées toutes les quelques heures. Chaque écart entre deux
+    relevés (le 1er partant de 0 à la publication) est réparti au prorata du temps sur les jours traversés."""
+    tz, utc = ZoneInfo(get_settings().timezone), ZoneInfo("UTC")
+    since = now() - timedelta(days=days + 30)
+    with db.session() as s:
+        posts = {p.id: p.published_at for p in s.exec(select(Post).where(
+            Post.platform == "tiktok", Post.status == "published", col(Post.published_at) >= since)).all()}
+        stats = s.exec(select(PostStat).where(col(PostStat.post_id).in_(list(posts)))
+                       .order_by(PostStat.post_id, PostStat.fetched_at)).all() if posts else []
+    by_post: dict[int, list] = {}
+    for st in stats:
+        if st.views is not None and st.fetched_at:
+            by_post.setdefault(st.post_id, []).append((st.fetched_at, st.views))
+    out: dict[str, float] = {}
+    for pid, pts in by_post.items():
+        prev_t, prev_v = posts[pid] or pts[0][0], 0
+        for t, v in pts:
+            gain = max(0, v - prev_v)
+            if gain and t > prev_t:
+                total, cur = (t - prev_t).total_seconds(), prev_t
+                while cur < t:
+                    loc = cur.replace(tzinfo=utc).astimezone(tz)
+                    nxt_loc = datetime.combine(loc.date() + timedelta(days=1), datetime.min.time(), tz)
+                    nxt = min(t, nxt_loc.astimezone(utc).replace(tzinfo=None))
+                    d = loc.date().isoformat()
+                    out[d] = out.get(d, 0) + gain * (nxt - cur).total_seconds() / total
+                    cur = nxt
+            elif gain:
+                d = t.replace(tzinfo=utc).astimezone(tz).date().isoformat()
+                out[d] = out.get(d, 0) + gain
+            if v >= prev_v:
+                prev_t, prev_v = t, v
+    return out
 
 
 def tiktok_manual(subs: int | None, views30: int | None) -> None:
