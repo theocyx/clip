@@ -584,7 +584,13 @@ def tiktok_status() -> dict:
         span = max(1, (datetime.fromisoformat(subs_days[-1]) - datetime.fromisoformat(recent[0])).days)
         rate = (subs - hist[recent[0]]["subs"]) / span if recent[0] != subs_days[-1] else None
     cut = (datetime.now(ZoneInfo(cfg.timezone)).date() - timedelta(days=30)).isoformat()
-    acc_views = [hist[d]["views"] for d in days if d > cut and hist[d].get("views") is not None]
+    today_d = datetime.now(ZoneInfo(cfg.timezone)).date()
+    lag = (today_d - timedelta(days=2)).isoformat()
+    # TikTok a 1 à 2 jours de retard : un 0 sur ces jours-là veut dire « pas encore compté »
+    vdays = [d for d in days if hist[d].get("views") is not None and not (d >= lag and not hist[d]["views"])]
+    acc_views = [hist[d]["views"] for d in vdays if d > cut]
+    # 1er jour avec des vues après une série de 0 : Zernio y met tout l'historique d'un coup, pas un vrai rythme
+    first = next((d for d in vdays if hist[d]["views"]), None)
     posts = _posts(30, ("tiktok",))
     last = _latest_stats([x.id for x, _ in posts])
     secs = _clip_seconds([x.clip_id for x, _ in posts])
@@ -600,8 +606,8 @@ def tiktok_status() -> dict:
         man_date = datetime.fromisoformat(man[-1]).strftime("%d/%m")
     man_subs_days = [d for d in days if hist[d].get("subs_man") is not None]
     man_views_days = [d for d in days if hist[d].get("views30") is not None]
-    last7 = [hist[d]["views"] for d in days if d > week and hist[d].get("views") is not None]
-    views_day = sum(last7) / 7 if last7 else views_30 / 30
+    last7 = [hist[d]["views"] for d in vdays if d > week and first and d > first]
+    views_day = sum(last7) / len(last7) if last7 else views_30 / 30
     # fenêtre glissante : à rythme constant r, les vues 30 j tendent vers 30·r ; atteignable seulement si 30·r ≥ 100 000
     views_eta = 0 if views_30 >= TT_VIEWS_GOAL else (
         min(30, int((TT_VIEWS_GOAL - views_30) / views_day) + 1) if views_day * 30 >= TT_VIEWS_GOAL else None)

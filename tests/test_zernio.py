@@ -78,7 +78,7 @@ def test_zernio_upload_and_poll(monkeypatch, tmp_path):
         {"post": {"_id": "p1", "status": "publishing", "platforms": [{"platform": "tiktok", "status": "publishing"}]}},
         {"post": {"_id": "p1", "status": "published",
                   "platforms": [{"platform": "tiktok", "status": "published", "platformPostId": "7401"}]}}])
-    assert tiktok.upload(path, "Titre #gta6", cover_ms=0) == "7401"
+    assert tiktok.upload(path, "Titre #gta6", cover_ms=0) == "p1"  # id Zernio, celui que reconnaissent les stats
     kinds = [(m, u.rsplit("/", 1)[-1]) for m, u, _, _ in _Client.calls]
     assert kinds == [("GET", "accounts"), ("POST", "presign"), ("PUT", "put"), ("POST", "posts"), ("GET", "p1")]
     put = _Client.calls[2]
@@ -235,3 +235,59 @@ def test_manual_subs_beat_zernio_zero(monkeypatch):
     page = client.get("/stats").text
     assert 'value="1948"' in page and 'id="tt-form"' in page
     platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+
+
+def test_relink_tiktok_provisional_ids(monkeypatch):
+    from datetime import timedelta
+
+    from app import db, learning
+    from app.models import Clip, Post, Video, now
+    _on(monkeypatch)
+    t0 = now().replace(microsecond=0)
+    with db.session() as s:
+        v = Video(key="relink:1", url="u", title="v", status="done")
+        s.add(v); s.commit(); s.refresh(v)
+        c = Clip(video_id=v.id, group="relink", start=0, end=30, title="t", path="")
+        s.add(c); s.commit(); s.refresh(c)
+        p1 = Post(clip_id=c.id, platform="tiktok", status="published", remote_id="v_pub_url~v2.111",
+                  published_at=t0 - timedelta(hours=2))
+        p2 = Post(clip_id=c.id, platform="tiktok", status="published", remote_id="v_pub_url~v2.222",
+                  published_at=t0 - timedelta(hours=1))
+        s.add(p1); s.add(p2); s.commit(); s.refresh(p1); s.refresh(p2)
+        posts = [p1, p2]
+    z = lambda dt: dt.isoformat() + "Z"
+    monkeypatch.setattr(httpx, "Client", _StatsClient)
+    _StatsClient.pages = [(200, {"posts": [
+        {"_id": "a1", "latePostId": "L1", "publishedAt": z(t0 - timedelta(hours=2, minutes=3))},
+        {"_id": "a2", "latePostId": "L2", "publishedAt": z(t0 - timedelta(minutes=58))},
+        {"_id": "a3", "latePostId": "L3", "publishedAt": z(t0 - timedelta(hours=5))}],
+        "pagination": {"pages": 1}})]
+    assert learning.relink_tiktok(posts) == 2
+    with db.session() as s:
+        assert s.get(Post, p1.id).remote_id == "L1" and s.get(Post, p2.id).remote_id == "L2"
+
+
+def test_views_per_day_ignores_backfill_and_lag(monkeypatch):
+    import json
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app import growth, platforms
+    from app.config import get_settings
+    today = datetime.now(ZoneInfo(get_settings().timezone)).date()
+    d = lambda k: (today - timedelta(days=k)).isoformat()
+    hist = {d(k): {"views": 0} for k in range(5, 20)}
+    hist[d(2)] = {"views": 6850}   # tout l'historique d'un coup
+    hist[d(1)] = {"views": 0}      # pas encore compté par TikTok
+    platforms._put(growth.TT_HIST_KEY, json.dumps(hist))
+    st = growth.tiktok_status()
+    assert st["views_30"] == 6850 and round(st["views_day"]) == round(6850 / 30)
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+
+
+def test_youtube_text_strips_angle_brackets_and_fits_bytes():
+    from app.publish import youtube
+    out = youtube._yt_text("Extrait de : 🔥 -> Le MARATHON <JOUR 9>", 4900)
+    assert "<" not in out and ">" not in out and "MARATHON" in out
+    long = youtube._yt_text("é🔥" * 3000, 4900)
+    assert len(long.encode("utf-8")) <= 4900

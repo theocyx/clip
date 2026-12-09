@@ -352,6 +352,14 @@ def upload(path: str, title: str, description: str, tags: list[str], shorts: boo
         raise
 
 
+def _yt_text(text: str, max_bytes: int) -> str:
+    """YouTube refuse « < » et « > » (invalidDescription / invalidTitle) et compte la limite en octets UTF-8,
+    pas en caractères : les emojis et accents font dépasser 5000 octets bien avant 5000 caractères."""
+    text = text.replace("<", "‹").replace(">", "›")
+    raw = text.encode("utf-8")
+    return text if len(raw) <= max_bytes else raw[:max_bytes].decode("utf-8", "ignore")
+
+
 def _upload(path: str, title: str, description: str, tags: list[str], shorts: bool = True,
             category: str = "") -> str:
     s = get_settings()
@@ -359,7 +367,7 @@ def _upload(path: str, title: str, description: str, tags: list[str], shorts: bo
         description = description + "\n#Shorts"
     yt = build("youtube", "v3", credentials=_credentials(), cache_discovery=False)
     body = {
-        "snippet": {"title": title[:100], "description": description[:5000], "tags": tags[:15],
+        "snippet": {"title": _yt_text(title, 400)[:100], "description": _yt_text(description, 4900), "tags": tags[:15],
                     "categoryId": category or s.youtube_category, "defaultLanguage": "fr",
                     "defaultAudioLanguage": "fr"},
         "status": {"privacyStatus": s.youtube_privacy, "selfDeclaredMadeForKids": False},
