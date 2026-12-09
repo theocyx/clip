@@ -409,6 +409,12 @@ def forecast(p: dict | None = None) -> dict:
     if sub_rate is None and subs is not None and age:
         sub_rate = subs / age  # une seule mesure : moyenne depuis le 1er Short
     views_day = _views_per_day(history(), age) if age else None
+    # le compteur de la chaîne est lent à bouger : la somme des vues gagnées par nos Shorts sur 7 jours pleins
+    today = datetime.now(ZoneInfo(cfg.timezone)).date()
+    vg = video_gains(("youtube",), 10)
+    week = [vg.get((today - timedelta(days=k)).isoformat(), 0) for k in range(1, 8)]
+    if any(week):
+        views_day = max(views_day or 0, sum(week) / min(7, max(1, age - 1)))
     since = now() - timedelta(days=28)
     longs = [(x, k) for x, k in _posts(28, (LONG,))]
     last_l = _latest_stats([x.id for x, _ in longs])
@@ -470,7 +476,8 @@ def run() -> dict:
 
 
 def _tt_day_views(account, videos):
-    """Vues TikTok du jour : le compte Zernio (en retard, souvent 0 les derniers jours) ou la somme des vidéos."""
+    """Vues du jour : le compteur du compte (en retard : 1-2 j sur TikTok, chaîne YouTube mise à jour lentement)
+    ou la somme des vues gagnées par nos vidéos, le plus grand des deux."""
     if videos is None:
         return account
     return max(account or 0, round(videos))
@@ -505,12 +512,14 @@ def daily(days: int = 90) -> list[dict]:
     out = []
     tt = tiktok_history()
     tt_gain = tiktok_video_gains(days)
+    yt_gain = video_gains(("youtube", LONG), days)
     for i in range(days):
         d = (start + timedelta(days=i)).isoformat()
         h = hist.get(d)
         t = tt.get(d) or {}
         out.append({"day": d, "subs": h["subs"] if h else None,
-                    "views": round(gained[d]) if d in gained else None, "posts": posts.get(d, 0),
+                    "views": _tt_day_views(round(gained[d]) if d in gained else None, yt_gain.get(d)),
+                    "posts": posts.get(d, 0),
                     "tt_subs": t.get("subs"), "tt_views": _tt_day_views(t.get("views"), tt_gain.get(d))})
     return out
 
@@ -540,14 +549,18 @@ def tiktok_snapshot() -> int:
 
 
 def tiktok_video_gains(days: int = 90) -> dict[str, float]:
-    """Vues TikTok gagnées par jour (heure locale), calculées à partir des relevés de chaque vidéo : le compte
+    return video_gains(("tiktok",), days)
+
+
+def video_gains(platforms_: tuple[str, ...], days: int = 90) -> dict[str, float]:
+    """Vues gagnées par jour sur ces plateformes (heure locale), calculées à partir des relevés de chaque vidéo : le compte
     Zernio a 1 à 2 jours de retard, les vidéos sont relevées toutes les quelques heures. Chaque écart entre deux
     relevés (le 1er partant de 0 à la publication) est réparti au prorata du temps sur les jours traversés."""
     tz, utc = ZoneInfo(get_settings().timezone), ZoneInfo("UTC")
     since = now() - timedelta(days=days + 30)
     with db.session() as s:
         posts = {p.id: p.published_at for p in s.exec(select(Post).where(
-            Post.platform == "tiktok", Post.status == "published", col(Post.published_at) >= since)).all()}
+            col(Post.platform).in_(platforms_), Post.status == "published", col(Post.published_at) >= since)).all()}
         stats = s.exec(select(PostStat).where(col(PostStat.post_id).in_(list(posts)))
                        .order_by(PostStat.post_id, PostStat.fetched_at)).all() if posts else []
     by_post: dict[int, list] = {}
