@@ -207,7 +207,7 @@ Analyser des vidéos modèles (planches d'images + rythme du montage, rangées d
 | Variable | Rôle | Défaut |
 |---|---|---|
 | `CLIPS_PER_VIDEO` | clips par heure de vidéo | 3 |
-| `CLIP_TARGET` / `CLIP_MIN` / `CLIP_MAX` | durée visée / min / max (s), puis ajustée par les stats | 45 / 30 / 58 |
+| `CLIP_TARGET` / `CLIP_MIN` / `CLIP_MAX` | durée visée / min / max (s), puis ajustée par les stats (TikTok exige plus d'1 min pour la monétisation ; clips courts d'avant : 45 / 30 / 58) | 65 / 61 / 75 |
 | `ALLOW_PARTS` / `PART_MAX` | découpage en parties au-delà de PART_MAX (déconseillé en Shorts) | false / 90 |
 | `POST_GAP_FLOOR` | écart minimum imposé entre deux Shorts (min), envois répartis sur la journée | 30 |
 | `PACE` / `PACE_START` / `PACE_MIN` / `PACE_MAX` | rythme auto : Shorts max par jour, +2 tant que les vues à 24 h tiennent (≥ 85 % de la référence), −2 sous 75 %, plancher sous 50 % ; un changement par 48 h au plus (carte Stats) | true / 8 / 8 / 16 |

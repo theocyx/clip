@@ -61,9 +61,11 @@ class Settings(BaseSettings):
     clips_max_per_video: int = 10
     # Durée calquée sur les Shorts GTA 6 de @cyprienlefute (35 à 52 s) : un Short court est regardé jusqu'au bout
     # et revu en boucle (chaque relecture compte comme une vue). La durée apprise des stats part de là.
-    clip_target: float = 45.0  # durée visée (s)
-    clip_min: float = 30.0
-    clip_max: float = 58.0  # au-delà, coupé en parties si ALLOW_PARTS, sinon le clip est limité à cette durée
+    # Durée des Shorts : plus d'1 min exigée par TikTok pour la monétisation (Creator Rewards), même durée sur
+    # YouTube (Shorts jusqu'à 3 min). Retour aux clips courts : CLIP_TARGET=45 CLIP_MIN=30 CLIP_MAX=58 dans .env
+    clip_target: float = 65.0  # durée visée (s)
+    clip_min: float = 61.0  # jamais sous 1 min (TikTok compte « plus d'1 min »)
+    clip_max: float = 75.0  # au-delà, coupé en parties si ALLOW_PARTS, sinon le clip est limité à cette durée
     part_max: float = 90.0  # durée max d'une partie
     allow_parts: bool = False  # « partie 1/2, 2/2 » : la partie 2 n'est presque jamais vue en Shorts
     min_score: float = 0.0
@@ -344,8 +346,8 @@ class Settings(BaseSettings):
     top_min_views: int = 300  # un « meilleur clip » montré en exemple à l'IA a au moins N vues
     burst_minutes: float = 20  # Short publié moins de N min après le précédent : « rafale », écarté de l'apprentissage
     explore: float = 0.15  # part des clips qui testent l'autre choix appris (teaser)
-    # variation aléatoire de la durée visée (±30 % : de ~32 à ~58 s autour de 45 s) pour mesurer ce qui marche
-    duration_explore: float = 0.3
+    # variation aléatoire de la durée visée (±15 %, toujours bornée par CLIP_MIN / CLIP_MAX) pour mesurer ce qui marche
+    duration_explore: float = 0.15
     # Amélioration continue : une part des vidéos essaie une autre version d'UN réglage de montage (voix, débit,
     # zoom, sous-titres…) ; la version qui fait les meilleures stats devient la version par défaut
     experiments: bool = True
