@@ -311,3 +311,36 @@ def test_views_30_takes_video_sum_when_account_lags(monkeypatch):
         s.add(PostStat(post_id=p.id, fetched_at=now(), views=16_000, likes=1, comments=0)); s.commit()
     st = growth.tiktok_status()
     assert st["views_30"] >= 16_000 and st["views_src"] == "vidéos" and st["views_day"] > 16_000 / 30
+
+
+def test_tiktok_daily_views_from_video_stats():
+    import json
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app import db, growth, platforms
+    from app.config import get_settings
+    from app.models import Clip, Post, PostStat, Video
+    tz, utc = ZoneInfo(get_settings().timezone), ZoneInfo("UTC")
+    today = datetime.now(tz).date()
+    loc = lambda d, h: datetime.combine(d, datetime.min.time(), tz).replace(hour=h).astimezone(utc).replace(tzinfo=None)
+    y = today - timedelta(days=1)
+    platforms._put(growth.TT_HIST_KEY, json.dumps({y.isoformat(): {"views": 0}}))  # Zernio en retard
+    g0 = growth.tiktok_video_gains(10)
+    r0 = {r["day"]: r["tt_views"] or 0 for r in growth.daily(10)}
+    with db.session() as s:
+        v = Video(key="ttday:1", url="u", title="v", status="done")
+        s.add(v); s.commit(); s.refresh(v)
+        c = Clip(video_id=v.id, group="ttday", start=0, end=30, title="t", path="")
+        s.add(c); s.commit(); s.refresh(c)
+        p = Post(clip_id=c.id, platform="tiktok", status="published", remote_id="ZD", published_at=loc(y, 12))
+        s.add(p); s.commit(); s.refresh(p)
+        s.add(PostStat(post_id=p.id, fetched_at=loc(today, 0), views=1200, likes=0, comments=0))
+        s.add(PostStat(post_id=p.id, fetched_at=loc(today, 0) + timedelta(minutes=1), views=1500, likes=0, comments=0))
+        s.commit()
+    g = growth.tiktok_video_gains(10)
+    yd, td = y.isoformat(), today.isoformat()
+    assert round(g[yd] - g0.get(yd, 0)) == 1200 and round(g[td] - g0.get(td, 0)) == 300
+    rows = {r["day"]: r for r in growth.daily(10)}
+    assert rows[yd]["tt_views"] - r0[yd] in (1199, 1200, 1201) and rows[td]["tt_views"] - r0[td] in (299, 300, 301)
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
