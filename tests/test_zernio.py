@@ -344,3 +344,33 @@ def test_tiktok_daily_views_from_video_stats():
     rows = {r["day"]: r for r in growth.daily(10)}
     assert rows[yd]["tt_views"] - r0[yd] in (1199, 1200, 1201) and rows[td]["tt_views"] - r0[td] in (299, 300, 301)
     platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+
+
+def test_youtube_daily_views_from_video_stats_and_refresh_button():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from fastapi.testclient import TestClient
+
+    from app import db, growth
+    from app.config import get_settings
+    from app.models import Clip, Post, PostStat, Video
+    from app.web import main, mfa
+    tz, utc = ZoneInfo(get_settings().timezone), ZoneInfo("UTC")
+    today = datetime.now(tz).date()
+    loc = lambda d, h: datetime.combine(d, datetime.min.time(), tz).replace(hour=h).astimezone(utc).replace(tzinfo=None)
+    r0 = {r["day"]: r["views"] or 0 for r in growth.daily(5)}
+    with db.session() as s:
+        v = Video(key="ytday:1", url="u", title="v", status="done")
+        s.add(v); s.commit(); s.refresh(v)
+        c = Clip(video_id=v.id, group="ytday", start=0, end=30, title="t", path="")
+        s.add(c); s.commit(); s.refresh(c)
+        p = Post(clip_id=c.id, platform="youtube", status="published", remote_id="YD", published_at=loc(today, 0))
+        s.add(p); s.commit(); s.refresh(p)
+        s.add(PostStat(post_id=p.id, fetched_at=loc(today, 0) + timedelta(seconds=1), views=800, likes=0, comments=0))
+        s.commit()
+    td = today.isoformat()
+    assert growth.daily(5)[-1]["day"] == td and {r["day"]: r["views"] for r in growth.daily(5)}[td] >= r0[td] + 799
+    client = TestClient(main.app)
+    client.cookies.set(mfa.SESSION_COOKIE, mfa.make_token("session", 3600))
+    assert "Mettre à jour les stats YouTube et TikTok" in client.get("/stats").text
