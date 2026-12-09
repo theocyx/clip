@@ -291,3 +291,23 @@ def test_youtube_text_strips_angle_brackets_and_fits_bytes():
     assert "<" not in out and ">" not in out and "MARATHON" in out
     long = youtube._yt_text("é🔥" * 3000, 4900)
     assert len(long.encode("utf-8")) <= 4900
+
+
+def test_views_30_takes_video_sum_when_account_lags(monkeypatch):
+    import json
+    from datetime import timedelta
+
+    from app import db, growth, platforms
+    from app.models import Clip, Post, PostStat, Video, now
+    platforms._put(growth.TT_HIST_KEY, json.dumps({}))
+    with db.session() as s:
+        v = Video(key="ttsum:1", url="u", title="v", status="done")
+        s.add(v); s.commit(); s.refresh(v)
+        c = Clip(video_id=v.id, group="ttsum", start=0, end=30, title="t", path="")
+        s.add(c); s.commit(); s.refresh(c)
+        p = Post(clip_id=c.id, platform="tiktok", status="published", remote_id="Z9",
+                 published_at=now() - timedelta(days=2))
+        s.add(p); s.commit(); s.refresh(p)
+        s.add(PostStat(post_id=p.id, fetched_at=now(), views=16_000, likes=1, comments=0)); s.commit()
+    st = growth.tiktok_status()
+    assert st["views_30"] >= 16_000 and st["views_src"] == "vidéos" and st["views_day"] > 16_000 / 30
