@@ -49,7 +49,7 @@ def test_learns_from_stats(monkeypatch):
     assert t["weights"]["spike"] > 0.45
     assert abs(sum(t["weights"].values()) - 1) < 0.01
     # les clips de 60-75 s marchent mieux : la durée visée s'en rapproche
-    assert get_settings().clip_target < t["clip_target"] <= 67
+    assert get_settings().clip_target < t["clip_target"] <= learning.max_len()
     assert t["rules"] == ["Miser sur les cris"]
     assert t["top"][0]["title"] == "clip 11"
     g = learning.guidance(t)

@@ -117,7 +117,7 @@ def test_style_defaults():
     from app.config import Settings
     d = Settings(_env_file=None)
     assert not d.teaser and not d.punch_zoom and not d.progress_bar and not d.end_card
-    assert 40 <= d.clip_target <= 50 and d.clip_max < 60 and d.tiktok_max_hashtags == 2
+    assert d.clip_min > 60 and d.clip_min <= d.clip_target <= d.clip_max <= 180 and d.tiktok_max_hashtags == 2
 
 
 def test_rate_prompt_names_streamer(monkeypatch):
@@ -126,3 +126,14 @@ def test_rate_prompt_names_streamer(monkeypatch):
     monkeypatch.setattr(llm, "_ask_ollama", lambda p, **k: seen.setdefault("p", p) and '{"score": 8, "title": "t", "hook": "h"}')
     llm.rate("bla", "GTA 6", "ollama", streamer="Squeezie")
     assert "streamer : Squeezie" in seen["p"] and "7 à 10 mots" in seen["p"]
+
+
+def test_clips_over_one_minute(monkeypatch):
+    """TikTok exige plus d'1 min pour la monétisation : la durée visée (même explorée ou apprise) reste au-dessus."""
+    from app import learning
+    from app.config import Settings
+    d = Settings(_env_file=None)
+    lo = d.clip_target * (1 - d.duration_explore)
+    assert min(max(lo, d.clip_min), d.clip_max) > 60
+    monkeypatch.setattr(learning, "get_settings", lambda: d)
+    assert 60 < learning.max_len() <= 180  # Shorts YouTube : 3 min max

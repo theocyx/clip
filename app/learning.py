@@ -36,7 +36,7 @@ log = logging.getLogger(__name__)
 SIGNALS = {"spike": "les pics de son (cris, rires)", "density": "le débit de parole", "excite": "les mots d'excitation"}
 DURATION_BUCKETS = [(0, 25, 22), (25, 35, 30), (35, 45, 40), (45, 60, 52), (60, 90, 70),
                     (90, 1e9, 100)]  # (de, à, durée visée)
-DUR_VERSION = 4  # durée apprise avant cette version (clips de ~62 s) ignorée : on repart de CLIP_TARGET (45 s)
+DUR_VERSION = 5  # durée apprise avant cette version (clips de ~45 s) ignorée : on repart de CLIP_TARGET (65 s)
 
 
 # ---------- Réglages courants ----------
