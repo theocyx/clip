@@ -161,3 +161,11 @@ def test_live_cuts_are_frame_exact_and_in_sync(tmp_path, monkeypatch):
         ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "packet=pts", "-of", "csv", str(out)],
         capture_output=True, text=True).stdout.split() if line.startswith("packet,")]
     assert len(pts) > 100 and all(b - a == 1024 for a, b in zip(pts, pts[1:]))
+
+
+def test_run_ffmpeg_kills_a_frozen_process(tmp_path):
+    """Un ffmpeg figé ne doit plus bloquer le fil de rendu : il est arrêté au bout du délai."""
+    from app.pipeline import render
+    proc = render.run_ffmpeg(["sleep", "5"], tmp_path, timeout=0.5)
+    assert proc.returncode != 0
+    assert "délai" in proc.stderr

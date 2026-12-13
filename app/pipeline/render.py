@@ -338,13 +338,25 @@ def render(src: Path, start: float, end: float, ass_text: str, out: Path, overla
     return out
 
 
+RENDER_TIMEOUT = 1800  # s : au-delà, un montage ffmpeg est considéré comme figé (pilote GPU bloqué, etc.)
+
+
+def run_ffmpeg(cmd: list[str], cwd: Path, timeout: float = RENDER_TIMEOUT) -> subprocess.CompletedProcess:
+    """Lance ffmpeg avec un délai max. Un ffmpeg figé (vu le 11/12 : bloqué sur un futex, 0 % CPU) bloquait tout le
+    fil de rendu : il est tué au bout de `timeout` s et l'échec est rendu comme un code retour non nul."""
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log.warning("ffmpeg arrêté au bout de %.0f s (figé ?) : %s", timeout, " ".join(map(str, cmd))[-300:])
+        return subprocess.CompletedProcess(cmd, -9, "", f"ffmpeg arrêté : délai de {timeout:.0f} s dépassé")
+
+
 def _run(src: Path, start: float, end: float, ass_name: str, out: Path, codec: str, overlay: str = "",
          overlay_seconds: float = 0, cam=None, teaser=None, cuts=None, punch=None, bar=False, loud=None,
          extras=None):
     cmd = build_cmd(src.resolve(), start, end, ass_name, out.resolve(), codec, overlay, overlay_seconds, cam, teaser,
                     cuts, punch, bar, loud, extras)
-    return subprocess.run(cmd, cwd=out.parent,
-                          capture_output=True, text=True)
+    return run_ffmpeg(cmd, out.parent)
 
 
 # ---------- Version 16:9 plein écran (vidéo de la semaine) ----------
@@ -400,8 +412,7 @@ def render_wide(src: Path, pieces: list[tuple[float, float]], ass_text: str, out
     loud = measure_loudness(src.resolve(), pieces)
 
     def run(c: str):
-        return subprocess.run(wide_cmd(src.resolve(), pieces, ass_name, out.resolve(), c, loud), cwd=out.parent,
-                              capture_output=True, text=True)
+        return run_ffmpeg(wide_cmd(src.resolve(), pieces, ass_name, out.resolve(), c, loud), out.parent)
 
     proc = run(codec)
     if proc.returncode != 0 and codec.endswith("_vaapi"):
