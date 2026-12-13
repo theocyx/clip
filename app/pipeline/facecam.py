@@ -35,7 +35,7 @@ class Box:
 def video_size(path: Path) -> tuple[int, int]:
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
+         "-of", "json", str(path)], capture_output=True, text=True, check=True, timeout=60).stdout
     st = json.loads(out)["streams"][0]
     return int(st["width"]), int(st["height"])
 

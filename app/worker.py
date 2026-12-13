@@ -279,8 +279,11 @@ def finish_recording(video_id: int) -> Path | None:
     if len(parts) <= 1:
         return parts[0] if parts else None
     out = work / "joined.ts"
-    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", "concat:" + "|".join(str(p) for p in parts),
-                        "-c", "copy", "-f", "mpegts", str(out)], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", "concat:" + "|".join(str(p) for p in parts),
+                            "-c", "copy", "-f", "mpegts", str(out)], capture_output=True, text=True, timeout=1800)
+    except subprocess.TimeoutExpired:
+        r = subprocess.CompletedProcess([], -9, "", "délai de 1800 s dépassé")
     if r.returncode != 0 or not out.exists():
         log.error("Recollage du live %d impossible : %s", video_id, r.stderr[-500:])
         out.unlink(missing_ok=True)
