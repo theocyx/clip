@@ -47,8 +47,8 @@ Règles pour être vu au maximum sur TikTok et YouTube Shorts (style des clips G
   rendre ? », « Tu lui pardonnes ? »). Jamais un simple « ton avis ? ».
 - Citation : la phrase la plus marquante (drôle, choquante, culte) dite dans l'extrait, recopiée MOT POUR MOT
   depuis la transcription, 3 à 9 mots, sans guillemets. Rien d'inventé ni de vulgaire.
-{criteria}
-Réponds UNIQUEMENT en JSON : {{"pub": <true|false>, "criteres": {{"accroche": <0-10>, "autonome": <0-10>, "emotion": <0-10>, "chute": <0-10>}}, "score": <note de 1 à 10 avec une décimale>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
+{criteria}{cut}
+Réponds UNIQUEMENT en JSON : {{"pub": <true|false>,{cut_json} "criteres": {{"accroche": <0-10>, "autonome": <0-10>, "emotion": <0-10>, "chute": <0-10>}}, "score": <note de 1 à 10 avec une décimale>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
 
 
 CRITERIA = """Avant la note globale, note 4 critères de 0 à 10 (une décimale), chacun indépendamment :
@@ -63,6 +63,27 @@ La note globale doit rester cohérente avec ces 4 critères."""
 WEIGHTS = {"accroche": 0.3, "autonome": 0.2, "emotion": 0.35, "chute": 0.15}
 RATE_TOKENS = 400  # réponse bornée : un petit modèle en JSON part parfois en blancs sans fin (délai dépassé)
 POLISH_TOKENS = 300
+
+
+CUT = """
+La transcription est en phrases numérotées [n] (avec le temps depuis le début de l'extrait). Le passage repéré
+automatiquement va de la phrase {a} à la phrase {b} ; les autres phrases sont ce qui est dit juste avant et juste
+après. Choisis le meilleur découpage pour un Short de {lo} à {hi} secondes :
+- debut : la phrase où le clip commence. On doit comprendre la situation tout de suite : pas de long bavardage
+  avant l'action, mais garde la mise en place si la suite n'a aucun sens sans elle.
+- fin : la phrase où il finit, juste après la chute (punchline, réaction, résultat), jamais en plein milieu.
+Ta note, ton titre, ton accroche et ta citation portent sur le clip tel que tu le découpes."""
+
+
+def parse_cut(content: str) -> tuple[int, int] | None:
+    """(debut, fin) choisis par l'IA (numéros de phrases à partir de 1), None si absents ou incohérents."""
+    m = re.search(r"\{.*\}", content or "", re.S)
+    try:
+        data = json.loads(m.group(0)) if m else {}
+        a, b = int(float(data["debut"])), int(float(data["fin"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (a, b) if 1 <= a <= b else None
 
 
 def blend(score: float, crit: dict | None) -> float:
@@ -260,11 +281,14 @@ def _ask_judge(prompt: str, max_tokens: int, read):
 
 
 def rate(text: str, video_title: str, which: str | None = None, guidance: str = "",
-         recent: list[str] | None = None, streamer: str = "", hint: str = "") -> tuple[float, str, str, str, str] | None:
+         recent: list[str] | None = None, streamer: str = "", hint: str = "",
+         cut: dict | None = None) -> tuple | None:
     """guidance : leçons tirées des clips déjà publiés (voir app/learning.py), ajoutées au prompt.
 
     recent : titres déjà utilisés, que l'IA ne doit pas reprendre. streamer : nom à citer dans le titre.
-    hint : ce que les signaux objectifs ont vu (rafale du chat, cris), donné à l'IA comme indice."""
+    hint : ce que les signaux objectifs ont vu (rafale du chat, cris), donné à l'IA comme indice.
+    cut : {"a", "b", "lo", "hi"} quand `text` est en phrases numérotées : l'IA choisit aussi le découpage, rendu en
+    6e élément ((debut, fin) ou None)."""
     which = which or provider()
     avoid = ""
     if recent:
@@ -275,14 +299,23 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     name_hook = f"le nom {streamer}" if streamer else "« il » (nom du streamer inconnu)"
     crit = CRITERIA if get_settings().llm_rubric_mix > 0 else ""
     prompt = PROMPT.format(video_title=video_title, text=text[:4000], recent=avoid, who=who,
-                           name_rule=name_rule, name_hook=name_hook, criteria=crit)
+                           name_rule=name_rule, name_hook=name_hook, criteria=crit,
+                           cut=CUT.format(**cut) if cut else "",
+                           cut_json=' "debut": <n° de phrase>, "fin": <n° de phrase>,' if cut else "")
     if hint:
         prompt = prompt.replace("\n\nÉvalue son potentiel viral", f"\n\nIndice : {hint}\n\nÉvalue son potentiel viral", 1)
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
     try:
         if which == "ollama":
-            return _ask_judge(prompt, RATE_TOKENS, parse)
+            if not cut:
+                return _ask_judge(prompt, RATE_TOKENS, parse)
+
+            def read(content: str):
+                out = parse(content)
+                return None if out is None else (*out, parse_cut(content))
+
+            return _ask_judge(prompt, RATE_TOKENS, read)
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
     return None

@@ -271,6 +271,29 @@ def render_floor(tun: dict) -> float:
     return max(s.clip_min_llm, publish - 1)
 
 
+def recut_moment(m, moments: list, segments: list[dict], idx: list[int], choice: tuple[int, int],
+                 min_len: float, max_len: float, total: float) -> str:
+    """Applique le découpage choisi par l'IA (numéros de phrases de `idx`, à partir de 1). Renvoie le nouveau
+    texte du clip, "" si le découpage est refusé (hors limites, ou empiète sur un autre moment)."""
+    a, b = choice
+    if b > len(idx):
+        b = len(idx)
+    if a > b:
+        return ""
+    bounds = highlights.recut(segments, idx[a - 1], idx[b - 1], min_len, max_len, total)
+    if not bounds:
+        return ""
+    start, end = bounds
+    if abs(start - m.start) < 1 and abs(end - m.end) < 1:
+        return ""
+    if any(o is not m and min(end, o.end) - max(start, o.start) > 5 for o in moments):
+        return ""
+    log.info("Découpage revu par l'IA : %.0f-%.0f s → %.0f-%.0f s", m.start, m.end, start, end)
+    m.features["cut_before"] = [round(m.start, 1), round(m.end, 1)]
+    m.start, m.end = start, end
+    return highlights.text_between(segments, start, end)
+
+
 def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
     """Choisit et note les moments à découper."""
     s = get_settings()
@@ -316,8 +339,19 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
             m.score = heur * 0.5
             m.features.update(mute=True, heur=round(heur, 3), llm=None, text=text[:400])
             continue
-        rated = llm.rate(text, ctx_title, which, guidance, recent, streamer=streamer,
-                         hint=highlights.signal_hint(m.features)) if use_llm else None
+        cut = None
+        ask = text
+        if use_llm and s.llm_recut:
+            idx, a, b = highlights.window(segments, m.start, m.end, s.recut_context)
+            if idx:
+                t0 = segments[idx[0]]["start"]
+                ask = "\n".join(f"[{k + 1}] ({segments[i]['start'] - t0:.0f} s) {segments[i]['text'].strip()}"
+                                for k, i in enumerate(idx))
+                cut = {"a": a + 1, "b": b + 1, "lo": round(s.clip_min), "hi": round(max_len)}
+        rated = llm.rate(ask, ctx_title, which, guidance, recent, streamer=streamer,
+                         hint=highlights.signal_hint(m.features), cut=cut) if use_llm else None
+        if rated and cut and len(rated) > 5 and rated[5]:
+            text = recut_moment(m, moments, segments, idx, rated[5], s.clip_min, max_len, dur) or text
         if rated and rated[0] <= 0:
             log.info("L'IA y voit une pub / un passage sponsorisé : ignoré (%.0f-%.0f s)", m.start, m.end)
             m.score = -1.0
