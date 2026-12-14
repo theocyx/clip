@@ -296,7 +296,7 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         log.info("Chat Twitch utilisé pour repérer les moments forts (%d réactions)", int(talk.sum()))
     moments = highlights.find_moments(
         loud, segments, count=n, target=target, min_len=s.clip_min, max_len=max_len,
-        pool_factor=3 if use_llm else 2, weights=tun["weights"], exclude=banned,
+        pool_factor=(s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor) if use_llm else 2, weights=tun["weights"], exclude=banned,
         chat=talk, chat_weight=s.chat_weight,
     )
     if moments:
@@ -311,6 +311,11 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         progress(20 + 80 * k / len(moments))
         text = highlights.text_between(segments, m.start, m.end)
         heur = (m.score - hmin) / (hmax - hmin) if hmax > hmin else 0.5
+        if use_llm and len(text.split()) < s.min_words_to_rate:
+            # presque rien de dit : l'IA ne peut pas juger, et un Short GTA muet ne marche pas → ni noté ni monté
+            m.score = heur * 0.5
+            m.features.update(mute=True, heur=round(heur, 3), llm=None, text=text[:400])
+            continue
         rated = llm.rate(text, ctx_title, which, guidance, recent, streamer=streamer,
                          hint=highlights.signal_hint(m.features)) if use_llm else None
         if rated and rated[0] <= 0:
@@ -344,6 +349,8 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
     for m in sorted(moments, key=lambda m: -m.score):
         if len(kept) >= n or m.score < s.min_score:
             break
+        if m.features.get("mute"):
+            continue
         note = m.features.get("llm")
         if floor > 0 and note is not None and note < floor:
             weak += 1  # pas assez bon pour être publié : inutile de le monter (une vidéo médiocre peut donner 0 clip)

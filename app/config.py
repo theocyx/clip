@@ -41,6 +41,21 @@ class Settings(BaseSettings):
     # Modèle du serveur qui note les moments (et les relit) quand la tour gaming n'a pas son IA : le 3b mettait 6,4
     # presque partout (02/12 : 140 moments sur 142 sous 7). Plus lent mais bien plus juste. Vide = OLLAMA_MODEL.
     ollama_rate_model: str = "qwen3.5:9b"
+    # 14/12 : 24 notations échouées en 8 h (délai dépassé). Les questions passent maintenant une par une (les
+    # notes et relectures avant les scripts d'actu), le délai ne compte plus l'attente, la réponse est bornée et,
+    # si le gros modèle ne répond pas, le petit (OLLAMA_MODEL) note à sa place.
+    llm_rate_timeout: float = 300  # s max pour une note / relecture par le gros modèle (puis le petit essaie)
+    llm_keep_alive: str = "15m"  # gros modèle gardé en mémoire entre deux notes (rechargé à chaque fois avant)
+    # Notation par critères (accroche, compréhension, émotion, chute) mélangée à la note globale : moins de bruit
+    # qu'une note unique d'un petit modèle. 0 = note globale seule.
+    llm_rubric_mix: float = 0.5
+    # Note finale d'un clip relu = moyenne des 2 lectures de l'IA (au lieu d'exiger les 2 au-dessus du minimum :
+    # une seule lecture basse par hasard recalait un bon clip).
+    polish_average: bool = True
+    # Candidats notés par l'IA = N × clips voulus (plus de candidats = plus de chances de trouver les pépites).
+    llm_pool_factor: int = 3
+    llm_pool_factor_tower: int = 5  # quand la tour gaming (IA 14B rapide) répond
+    min_words_to_rate: int = 12  # candidat presque muet : pas soumis à l'IA ni monté (temps d'IA gardé)
     # Signaux objectifs ajoutés à la note de l'IA (sur 10) : rafale du chat Twitch et pic de son (cris, rires).
     # Un moment où le chat explose passe le seuil même si l'IA hésite. 0 = coupé.
     chat_note_bonus: float = 1.0  # bonus max pour une rafale du chat (écart-type ≥ 4 au-dessus de l'habitude)

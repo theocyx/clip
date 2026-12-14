@@ -108,18 +108,49 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
     if not cfg.allow_parts and clip.part_count > 1:
         return "Clip en plusieurs parties (la suite n'est presque jamais vue en Shorts)"
     floor = base_min() if floor is None else floor
-    note = info.get("llm")
-    if floor > 0 and note is not None and float(note) < floor:
-        return f"Note de l'IA trop basse ({_n(note)}/10, minimum {floor:g})"
-    second = info.get("polish_score")
-    if floor > 0 and second is not None and float(second) < floor:
-        return f"Recalé à la relecture par l'IA ({_n(second)}/10, minimum {floor:g})"
+    why = note_reason(info, floor)
+    if why:
+        return why
     if bar is not None and clip.score < bar:
         return f"Pas dans les {cfg.publish_top_pct:g} % meilleurs clips de la semaine (seuls ceux-là partent)"
     if cfg.topic_only and not engage.topic(f"{video.title} {keywords}", f"{clip.title} {info.get('text', '')}"):
         return "Hors sujet : pas de GTA (la chaîne reste dans sa niche)"
     if cfg.queue_max_hours > 0 and now() - clip.created_at > timedelta(hours=cfg.queue_max_hours):
         return f"En attente depuis plus de {cfg.queue_max_hours:g} h : plus d'actualité"
+    return ""
+
+
+def final_note(info: dict) -> float | None:
+    """Note retenue : moyenne des 2 lectures de l'IA si le clip a été relu (POLISH_AVERAGE), sinon la 1re."""
+    note, second = info.get("llm"), info.get("polish_score")
+    if note is None:
+        return None if second is None else float(second)
+    if second is not None and get_settings().polish_average:
+        return round((float(note) + float(second)) / 2, 1)
+    return float(note)
+
+
+def note_reason(info: dict, floor: float) -> str:
+    """Refus lié aux notes de l'IA ("" = assez bien noté).
+    Avec POLISH_AVERAGE, un clip à moins d'1 point du minimum à la 1re lecture attend sa relecture : c'est la
+    moyenne des deux lectures qui décide (une seule lecture d'un petit modèle est trop bruitée, 14/12 : 26 Shorts
+    recalés entre 4,2 et 7,8 en 24 h)."""
+    if floor <= 0:
+        return ""
+    cfg = get_settings()
+    note, second = info.get("llm"), info.get("polish_score")
+    if cfg.polish_average and note is not None and second is not None:
+        avg = final_note(info)
+        if avg < floor:
+            return (f"Recalé à la relecture par l'IA (moyenne des 2 lectures {_n(avg)}/10 : {_n(note)} puis "
+                    f"{_n(second)}, minimum {floor:g})")
+        return ""
+    waiting = (cfg.polish_average and cfg.polish and second is None and not info.get("polished")
+               and info.get("kind") != "news")
+    if note is not None and float(note) < floor and not (waiting and float(note) >= floor - 1):
+        return f"Note de l'IA trop basse ({_n(note)}/10, minimum {floor:g})"
+    if second is not None and float(second) < floor:
+        return f"Recalé à la relecture par l'IA ({_n(second)}/10, minimum {floor:g})"
     return ""
 
 

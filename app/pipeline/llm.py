@@ -4,10 +4,14 @@ Sans Ollama disponible, le classement repose uniquement sur l'analyse audio/text
 """
 from __future__ import annotations
 
+import heapq
+import itertools
 import json
 import logging
 import re
+import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 
@@ -43,7 +47,71 @@ Règles pour être vu au maximum sur TikTok et YouTube Shorts (style des clips G
   rendre ? », « Tu lui pardonnes ? »). Jamais un simple « ton avis ? ».
 - Citation : la phrase la plus marquante (drôle, choquante, culte) dite dans l'extrait, recopiée MOT POUR MOT
   depuis la transcription, 3 à 9 mots, sans guillemets. Rien d'inventé ni de vulgaire.
-Réponds UNIQUEMENT en JSON : {{"pub": <true|false>, "score": <note de 1 à 10 avec une décimale>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
+{criteria}
+Réponds UNIQUEMENT en JSON : {{"pub": <true|false>, "criteres": {{"accroche": <0-10>, "autonome": <0-10>, "emotion": <0-10>, "chute": <0-10>}}, "score": <note de 1 à 10 avec une décimale>, "title": "<titre en français, 60 caractères max, sans hashtag>", "hook": "<accroche affichée sur la vidéo, 7 à 10 mots, terminée par 1 emoji en lien avec le contenu (ex. 😭 💀 😂 🤯 😱), sans hashtag>", "question": "<question courte pour les commentaires>", "quote": "<citation mot pour mot>"}}"""
+
+
+CRITERIA = """Avant la note globale, note 4 critères de 0 à 10 (une décimale), chacun indépendamment :
+- accroche : les 3 premières secondes donnent-elles envie de rester (cri, action, phrase choc) ?
+- autonome : un inconnu comprend-il ce qui se passe sans avoir vu le reste du live ?
+- emotion : à quel point c'est drôle, tendu, surprenant ou impressionnant ?
+- chute : y a-t-il une fin marquante (punchline, retournement, réaction) plutôt qu'une coupure en plein milieu ?
+La note globale doit rester cohérente avec ces 4 critères."""
+
+# poids des critères dans la note : l'émotion et l'accroche font les vues (stats du 05/12 : titres « citation »,
+# moments forts du chat), un clip incompréhensible ou sans chute est zappé
+WEIGHTS = {"accroche": 0.3, "autonome": 0.2, "emotion": 0.35, "chute": 0.15}
+RATE_TOKENS = 400  # réponse bornée : un petit modèle en JSON part parfois en blancs sans fin (délai dépassé)
+POLISH_TOKENS = 300
+
+
+def blend(score: float, crit: dict | None) -> float:
+    """Note finale : note globale mélangée à la moyenne pondérée des critères (LLM_RUBRIC_MIX).
+    Une note globale plafonnée par les règles (≤ 4 : bavardage, hors GTA, pub) reste telle quelle."""
+    mix = max(0.0, min(1.0, get_settings().llm_rubric_mix))
+    if not mix or not isinstance(crit, dict) or score <= 4:
+        return score
+    vals = {}
+    for k in WEIGHTS:
+        try:
+            vals[k] = note10(crit[k])
+        except (KeyError, TypeError, ValueError):
+            pass
+    if len(vals) < 3:  # critères absents ou illisibles : note globale seule
+        return score
+    rubric = sum(WEIGHTS[k] * v for k, v in vals.items()) / sum(WEIGHTS[k] for k in vals)
+    return round((1 - mix) * score + mix * rubric, 1)
+
+
+class _Gate:
+    """Une seule question à la fois à l'IA du serveur (CPU) : sinon elles s'empilent dans Ollama et le délai de
+    chacune compte l'attente des autres (14/12 : 24 notations échouées en 8 h). Les notes et relectures des clips
+    (priorité 0) passent avant le reste (scripts d'actu, légendes, réponses aux commentaires)."""
+
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self._busy = False
+        self._waiting: list[tuple[int, int]] = []
+        self._seq = itertools.count()
+
+    @contextmanager
+    def hold(self, priority: int):
+        ticket = (priority, next(self._seq))
+        with self._cv:
+            heapq.heappush(self._waiting, ticket)
+            while self._busy or self._waiting[0] != ticket:
+                self._cv.wait()
+            heapq.heappop(self._waiting)
+            self._busy = True
+        try:
+            yield
+        finally:
+            with self._cv:
+                self._busy = False
+                self._cv.notify_all()
+
+
+GATE = _Gate()
 
 
 def _ollama_ok() -> bool:
@@ -70,6 +138,11 @@ def provider() -> str:
     return "ollama" if _ollama_ok() else "none"
 
 
+def tower_llm() -> bool:
+    """L'IA de la tour gaming (modèle 14B sur sa carte graphique) répond aux questions en ce moment."""
+    return bool(get_settings().gpu_llm and gpu.can("llm"))
+
+
 def available() -> bool:
     return provider() != "none"
 
@@ -83,14 +156,15 @@ def note10(value) -> float:
 
 
 def parse(content: str) -> tuple[float, str, str, str, str] | None:
-    """(score, titre, accroche, question, citation). Score 0 si l'IA y voit une pub / un passage sponsorisé."""
+    """(score, titre, accroche, question, citation). Score 0 si l'IA y voit une pub / un passage sponsorisé.
+    Le score mélange la note globale et les critères (voir blend)."""
     m = re.search(r"\{.*\}", content or "", re.S)
     if not m:
         return None
     data = json.loads(m.group(0))
     clean = lambda k, n: str(data.get(k, "")).strip().strip('"')[:n]  # noqa: E731
     pub = data.get("pub") in (True, "true", "oui", 1)
-    return (0.0 if pub else note10(data.get("score", 0)), clean("title", 90), clean("hook", 60), clean("question", 90),
+    return (0.0 if pub else blend(note10(data.get("score", 0)), data.get("criteres")), clean("title", 90), clean("hook", 60), clean("question", 90),
             clean("quote", 80))
 
 
@@ -134,7 +208,9 @@ def ensure_model(name: str) -> bool:
 
 
 def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None, num_ctx: int = 4096,
-                model: str = "", json_mode: bool = True, temperature: float = 0.5) -> str:
+                model: str = "", json_mode: bool = True, temperature: float = 0.5, priority: int = 2) -> str:
+    """priority : 0 = notes et relectures des clips (passent d'abord), 2 = le reste. Le délai ne compte que le
+    temps de réponse de l'IA, pas l'attente de son tour."""
     s = get_settings()
     options = {"temperature": temperature, "num_ctx": num_ctx}
     if max_tokens:
@@ -150,14 +226,37 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
     body = {"model": model or s.ollama_model, "stream": False, "prompt": prompt, "options": options, "think": False}
     if json_mode:
         body["format"] = "json"
-    if model and model != s.ollama_model:
-        body["keep_alive"] = "2m"  # gros modèle : libère vite la mémoire pour le reste
-    r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
-    if r.status_code == 400 and "think" in r.text:
-        body.pop("think")  # ancien modèle qui refuse l'option : on redemande sans
+    if model and model != s.ollama_model and s.llm_keep_alive:
+        # gros modèle gardé un moment : les notes arrivent par séries (le recharger à chaque fois coûtait cher)
+        body["keep_alive"] = s.llm_keep_alive
+    with GATE.hold(priority):
         r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
+        if r.status_code == 400 and "think" in r.text:
+            body.pop("think")  # ancien modèle qui refuse l'option : on redemande sans
+            r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
     r.raise_for_status()
     return r.json()["response"]
+
+
+def _ask_judge(prompt: str, max_tokens: int, read):
+    """Question de notation : gros modèle (OLLAMA_RATE_MODEL) d'abord, puis le petit si le gros dépasse son délai,
+    plante ou répond un JSON illisible. read(texte) → résultat ou None. Lève l'erreur si les deux échouent."""
+    s = get_settings()
+    big = rate_model()
+    tries = [big, ""] if big else [""]
+    err: Exception | None = None
+    for i, model in enumerate(tries):
+        try:
+            out = read(_ask_ollama(prompt, timeout=s.llm_rate_timeout, max_tokens=max_tokens, model=model,
+                                   priority=0, temperature=0.4))
+            if out is not None:
+                return out
+            err = ValueError("réponse illisible")
+        except Exception as e:  # noqa: BLE001
+            err = e
+        if i + 1 < len(tries):
+            log.info("IA %s : %s, le petit modèle %s note à sa place", model, err, s.ollama_model)
+    raise err or ValueError("pas de réponse")
 
 
 def rate(text: str, video_title: str, which: str | None = None, guidance: str = "",
@@ -174,15 +273,16 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     who = f", streamer : {streamer}" if streamer else ""
     name_rule = f"le nom du streamer ({streamer})" if streamer else "ce que fait le joueur (nom inconnu : pas de nom)"
     name_hook = f"le nom {streamer}" if streamer else "« il » (nom du streamer inconnu)"
+    crit = CRITERIA if get_settings().llm_rubric_mix > 0 else ""
     prompt = PROMPT.format(video_title=video_title, text=text[:4000], recent=avoid, who=who,
-                           name_rule=name_rule, name_hook=name_hook)
+                           name_rule=name_rule, name_hook=name_hook, criteria=crit)
     if hint:
         prompt = prompt.replace("\n\nÉvalue son potentiel viral", f"\n\nIndice : {hint}\n\nÉvalue son potentiel viral", 1)
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
     try:
         if which == "ollama":
-            return parse(_ask_ollama(prompt, model=rate_model()))
+            return _ask_judge(prompt, RATE_TOKENS, parse)
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
     return None
@@ -237,7 +337,8 @@ Accroche affichée en haut de la vidéo : « {hook} »
    ni trompeur (ne promets rien qui n'est pas dans l'extrait). Garde le titre actuel s'il est déjà excellent.{recent}
 3. Une question courte (8 mots max) sur CE moment, qui oblige à choisir son camp et se répond en un mot
    dans les commentaires (deux options, oui ou non, ou un pronostic). Jamais un simple « ton avis ? ».
-Réponds UNIQUEMENT en JSON : {{"score": <note de 1 à 10 avec une décimale>, "title": "<titre>", "question": "<question>"}}"""
+{criteria}
+Réponds UNIQUEMENT en JSON : {{"criteres": {{"accroche": <0-10>, "autonome": <0-10>, "emotion": <0-10>, "chute": <0-10>}}, "score": <note de 1 à 10 avec une décimale>, "title": "<titre>", "question": "<question>"}}"""
 
 
 def polish(text: str, title: str, hook: str = "", guidance: str = "",
@@ -248,16 +349,21 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
     avoid = ""
     if recent:
         avoid = "\n   Titres déjà publiés (interdit de les reprendre) :\n" + "\n".join(f"   - {t}" for t in recent[:12])
-    prompt = POLISH.format(text=text[:4000], title=title, hook=hook, recent=avoid)
+    crit = CRITERIA if get_settings().llm_rubric_mix > 0 else ""
+    prompt = POLISH.format(text=text[:4000], title=title, hook=hook, recent=avoid, criteria=crit)
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
-    try:
-        m = re.search(r"\{.*\}", _ask_ollama(prompt, model=rate_model()) or "", re.S)
+
+    def read(content: str):
+        m = re.search(r"\{.*\}", content or "", re.S)
         if not m:
             return None
         data = json.loads(m.group(0))
-        return (note10(data.get("score", 0)), str(data.get("title", "")).strip().strip('"')[:90],
-                str(data.get("question", "")).strip().strip('"')[:90])
+        return (blend(note10(data.get("score", 0)), data.get("criteres")),
+                str(data.get("title", "")).strip().strip('"')[:90], str(data.get("question", "")).strip().strip('"')[:90])
+
+    try:
+        return _ask_judge(prompt, POLISH_TOKENS, read)
     except Exception as e:
         log.warning("Relecture IA échouée : %s", e)
         return None
