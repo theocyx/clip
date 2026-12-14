@@ -174,6 +174,41 @@ def split_parts(begin: float, end: float, segments: list[dict], part_max: float)
     return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1) if edges[i + 1] - edges[i] > 5]
 
 
+def window(segments: list[dict], start: float, end: float, context: float, max_chars: int = 3800
+           ) -> tuple[list[int], int, int]:
+    """Phrases autour d'un passage pour que l'IA choisisse le découpage : (indices dans segments, 1re et dernière
+    position du passage dans cette liste). Le contexte est réduit si le texte dépasse max_chars."""
+    while True:
+        idx = [i for i, s in enumerate(segments) if s["end"] > start - context and s["start"] < end + context]
+        if context <= 0 or sum(len(segments[i]["text"]) + 12 for i in idx) <= max_chars:
+            break
+        context = max(0.0, context - 5)
+    inside = [k for k, i in enumerate(idx) if segments[i]["end"] > start and segments[i]["start"] < end]
+    if not inside:
+        return idx, 0, max(0, len(idx) - 1)
+    return idx, inside[0], inside[-1]
+
+
+def recut(segments: list[dict], first: int, last: int, min_len: float, max_len: float, total: float
+          ) -> tuple[float, float] | None:
+    """Bornes du clip de la phrase `first` à la phrase `last` (indices dans segments), ramenées entre min_len et
+    max_len : phrases ajoutées après (puis avant) s'il est trop court, retirées à la fin s'il est trop long.
+    None si impossible."""
+    n = len(segments)
+    if not (0 <= first <= last < n):
+        return None
+    span = lambda a, b: segments[b]["end"] + 0.4 - max(0.0, segments[a]["start"] - 0.3)  # noqa: E731
+    while span(first, last) > max_len and last > first:
+        last -= 1
+    while span(first, last) < min_len and last + 1 < n and span(first, last + 1) <= max_len:
+        last += 1
+    while span(first, last) < min_len and first > 0 and span(first - 1, last) <= max_len:
+        first -= 1
+    if not min_len <= span(first, last) <= max_len:
+        return None
+    return max(0.0, segments[first]["start"] - 0.3), min(total, segments[last]["end"] + 0.4)
+
+
 def text_between(segments: list[dict], a: float, b: float) -> str:
     return " ".join(s["text"] for s in segments if s["end"] > a and s["start"] < b).strip()
 

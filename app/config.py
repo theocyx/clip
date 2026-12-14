@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     # Candidats notés par l'IA = N × clips voulus (plus de candidats = plus de chances de trouver les pépites).
     llm_pool_factor: int = 3
     llm_pool_factor_tower: int = 5  # quand la tour gaming (IA 14B rapide) répond
+    # L'IA choisit le début et la fin du clip parmi les phrases autour du passage repéré (± RECUT_CONTEXT s) :
+    # on garde la mise en situation et la chute au lieu d'une fenêtre calée sur le volume sonore.
+    llm_recut: bool = True
+    recut_context: float = 15
     min_words_to_rate: int = 12  # candidat presque muet : pas soumis à l'IA ni monté (temps d'IA gardé)
     # Signaux objectifs ajoutés à la note de l'IA (sur 10) : rafale du chat Twitch et pic de son (cris, rires).
     # Un moment où le chat explose passe le seuil même si l'IA hésite. 0 = coupé.

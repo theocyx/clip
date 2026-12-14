@@ -94,3 +94,54 @@ def test_gate_serves_notes_first():
     for t in (t0, a, b):
         t.join(2)
     assert order == ["note", "actu"]
+
+
+def _segs():
+    # 30 phrases de 4 s : [0-4] « phrase 0 »…
+    return [{"start": 4.0 * i, "end": 4.0 * i + 3.8, "text": f"phrase {i} ."} for i in range(30)]
+
+
+def test_window_and_recut():
+    from app.pipeline import highlights
+    segs = _segs()
+    idx, a, b = highlights.window(segs, 40, 80, 15)
+    assert segs[idx[a]]["start"] == 40 and segs[idx[b]]["start"] == 76
+    assert segs[idx[0]]["end"] > 25 and segs[idx[-1]]["start"] < 95
+    # trop court (2 phrases) : prolongé jusqu'au minimum
+    st, en = highlights.recut(segs, 10, 11, 30, 50, 200)
+    assert 30 <= en - st <= 50 and st == 39.7
+    # trop long : raccourci à la fin
+    st, en = highlights.recut(segs, 0, 29, 30, 50, 200)
+    assert en - st <= 50 and st == 0
+    assert highlights.recut(segs, 5, 3, 30, 50, 200) is None
+
+
+def test_rate_returns_cut(monkeypatch):
+    monkeypatch.setattr(llm, "rate_model", lambda: "")
+    seen = {}
+
+    def ask(prompt, **k):
+        seen["prompt"] = prompt
+        return json.dumps({"pub": False, "debut": 2, "fin": 9, "score": 8, "title": "t", "hook": "h",
+                           "question": "q", "quote": "c"})
+
+    monkeypatch.setattr(llm, "_ask_ollama", ask)
+    out = llm.rate("[1] (0 s) a\n[2] (4 s) b", "GTA 6", "ollama", cut={"a": 2, "b": 8, "lo": 61, "hi": 75})
+    assert out[5] == (2, 9)
+    assert "phrase 2 à la phrase 8" in seen["prompt"] and '"debut"' in seen["prompt"]
+    out = llm.rate("texte", "GTA 6", "ollama")
+    assert len(out) == 5 and '"debut"' not in seen["prompt"]
+
+
+def test_recut_moment_respects_neighbours():
+    from app.pipeline import highlights, process
+    segs = _segs()
+    m = highlights.Moment(40, 80, 0.5)
+    other = highlights.Moment(90, 120, 0.4)
+    idx, a, b = highlights.window(segs, 40, 80, 15)
+    # l'IA démarre 2 phrases plus tôt et finit au même endroit
+    text = process.recut_moment(m, [m, other], segs, idx, (a - 1, b + 1), 30, 50, 200)
+    assert text and m.start == 31.7 and m.features["cut_before"] == [40, 80]
+    # empiéter sur le moment suivant : refusé
+    m2 = highlights.Moment(40, 80, 0.5)
+    assert process.recut_moment(m2, [m2, other], segs, idx, (b + 1, len(idx)), 30, 50, 200) == ""
