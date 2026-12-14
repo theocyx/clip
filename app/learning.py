@@ -78,7 +78,8 @@ def guidance(t: dict) -> str:
     if goal.get("median") is not None:
         lines.append(f"Objectif de la chaîne : {goal['goal']} vues par Short. Aujourd'hui nos Shorts font "
                      f"{goal['median']} vues en médiane et le meilleur {goal['best']} : on en est très loin. "
-                     "Sois beaucoup plus exigeant : un moment juste correct est un flop.")
+                     "Un moment juste correct fait un flop, mais garde l'échelle de notes telle qu'elle est définie "
+                     "(8 = on a envie de le partager) : ne baisse pas toutes les notes.")
     if t.get("playbook"):
         lines.append("Faits mesurés sur nos Shorts publiés (vues réelles, à respecter) :")
         lines += [f"- {f}" for f in t["playbook"]]

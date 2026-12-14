@@ -58,9 +58,9 @@ def test_publish_waits_for_minimum_and_review(monkeypatch):
         s.commit()
         assert worker.next_post(s, plat).id == good_post
 
-        s.merge(ClipInfo(clip_id=good, data=json.dumps({"llm": 8.5, "polished": True, "polish_score": 7.8})))
+        s.merge(ClipInfo(clip_id=good, data=json.dumps({"llm": 8.5, "polished": True, "polish_score": 7.2})))
         s.commit()
-        assert worker.next_post(s, plat) is None  # recalé à la relecture
+        assert worker.next_post(s, plat) is None  # recalé : moyenne des 2 lectures 7,85 < 8
 
         _, forced = clip(0.1, {"llm": 6}, error=curate.FORCED)
         assert worker.next_post(s, plat).id == forced  # relancé à la main : part quand même
