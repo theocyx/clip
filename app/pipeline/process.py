@@ -386,7 +386,7 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
                           dedupe_text=text[:dedupe.TEXT_CHARS],
                           abs_start=dedupe.abs_time(video.created_at, video.is_live, m.start),
                           abs_end=dedupe.abs_time(video.created_at, video.is_live, m.end))
-    kept, weak, floor = [], 0, render_floor(tun)
+    kept, weak, floor = [], [], render_floor(tun)
     for m in sorted(moments, key=lambda m: -m.score):
         if len(kept) >= n or m.score < s.min_score:
             break
@@ -394,7 +394,7 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
             continue
         note = m.features.get("llm")
         if floor > 0 and note is not None and note < floor:
-            weak += 1  # pas assez bon pour être publié : inutile de le monter (une vidéo médiocre peut donner 0 clip)
+            weak.append(note)  # pas assez bon pour être publié : inutile de le monter (une vidéo médiocre peut donner 0 clip)
             continue
         stop_if_stopping()
         if sponsor.on_screen(Path(video.path), m.start, m.end):  # « sponsorisé » écrit à l'écran
@@ -402,7 +402,8 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         kept.append(m)
     moments = kept
     if weak:
-        log.info("%d moment(s) jugé(s) trop faibles par l'IA (< %g/10) : pas montés", weak, floor)
+        log.info("%d moment(s) jugé(s) trop faibles par l'IA (< %g/10) : pas montés (notes : %s)", len(weak), floor,
+                 ", ".join(f"{x:g}" for x in sorted(weak, reverse=True)))
     if not moments:
         log.info("Vidéo « %s » : aucun moment assez bon, 0 clip", video.title)
     for m in moments:
