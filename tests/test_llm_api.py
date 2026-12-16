@@ -105,6 +105,18 @@ def test_quota_rotates_to_next_provider_then_local(net):
     assert posts(calls)[-1] == "ollama"
 
 
+def test_overloaded_provider_short_pause(net):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: resp(503, {"error": "overloaded"})
+    assert llm._ask_ollama("p") == '{"score": 7}'  # Mistral prend le relais
+    left = cloud._state("groq").pause_until - time.time()
+    assert 50 < left <= 61  # surcharge passagère : pause courte (LLM_API_BUSY_PAUSE)
+    handlers["mistral"] = lambda body: resp(503, {"error": "overloaded"}, {"retry-after": "20"})
+    assert llm._ask_ollama("p") == '{"score": 6}'  # tous en pause : l'IA du serveur
+    left = cloud._state("mistral").pause_until - time.time()
+    assert 15 < left <= 21  # Retry-After respecté aussi sur un 503
+
+
 def test_groq_reset_header_and_formats():
     r = httpx.Response(429, headers={"x-ratelimit-reset-requests": "2m59.56s"})
     assert abs(cloud._retry_after(r) - 179.56) < 0.01

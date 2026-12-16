@@ -239,10 +239,15 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
     if r.status_code == 404 and not p.model:
         st.model_at = 0.0  # modèle retiré entre deux lectures de /models : rechoisi à la prochaine question
     elif r.status_code in (401, 402, 403, 404, 408, 409, 429) or r.status_code >= 500:
-        wait = _retry_after(r) if r.status_code == 429 else 0.0
-        # clé refusée / pas de crédit : inutile d'insister avant longtemps
-        long = r.status_code in (401, 402, 403)
-        _pause(p, wait or (MAX_PAUSE if long else s.llm_api_pause), f"HTTP {r.status_code}")
+        code = r.status_code
+        wait = _retry_after(r) if code in (429, 503) else 0.0
+        if code in (401, 402, 403):
+            default = MAX_PAUSE  # clé refusée / pas de crédit : inutile d'insister avant longtemps
+        elif code in (404, 429):
+            default = s.llm_api_pause  # modèle imposé absent, quota épuisé
+        else:
+            default = s.llm_api_busy_pause  # surcharge passagère (5xx, 408, 409) : on réessaie vite
+        _pause(p, wait or default, f"HTTP {code}")
     r.raise_for_status()
     data = r.json()
     choice = (data.get("choices") or [{}])[0]

@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     llm_api_model: str = ""
     llm_api_timeout: float = 90  # s max par question en ligne (puis fournisseur suivant)
     llm_api_pause: float = 600  # s de pause d'un fournisseur qui a échoué sans dire quand revenir
+    llm_api_busy_pause: float = 60  # s de pause d'un fournisseur surchargé (503, 500, 408…) sans Retry-After
     llm_pool_factor_api: int = 6  # candidats notés = N × clips voulus quand l'IA en ligne répond
     # L'IA choisit le début et la fin du clip parmi les phrases autour du passage repéré (± RECUT_CONTEXT s) :
     # on garde la mise en situation et la chute au lieu d'une fenêtre calée sur le volume sonore.
