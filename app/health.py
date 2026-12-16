@@ -189,6 +189,14 @@ def worker_problems(threads=()) -> dict[str, str]:
     if cfg.ollama_url and _down("ollama", not ping(cfg.ollama_url.rstrip("/") + "/api/version")):
         out["ollama"] = "🤖 L'IA locale (Ollama) ne répond plus : les titres et le choix des moments sont moins bons."
     try:
+        from .pipeline import cloud
+        refused = [c["label"] for c in cloud.status() if c["paused_s"] and c["last_error"] in ("HTTP 401", "HTTP 403")]
+    except Exception:
+        refused = []
+    if refused:
+        out["cloud_auth"] = ("🔑 Clé d'IA en ligne refusée : " + ", ".join(refused) + ". Vérifie la clé dans le .env "
+                             "(l'IA locale répond à sa place en attendant).")
+    try:
         from .publish import youtube
         yt_err = youtube.auth_error()
     except Exception:
