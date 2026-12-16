@@ -43,8 +43,11 @@ SPECS = {
                    (r"(models/)?gemini-[\d.]+-flash", r"(models/)?gemini-flash-latest", r"(models/)?gemini-[\d.]+-flash-lite"),
                    "Gemini"),
     "openrouter": Spec("openrouter", "https://openrouter.ai/api/v1",
-                       (r"openai/gpt-oss-120b:free", r"deepseek/deepseek-chat.*:free", r"deepseek/deepseek-v3.*:free",
-                        r"meta-llama/llama-3\.3-70b-instruct:free", r"qwen/qwen3-235b.*:free", r"mistralai/.*:free"),
+                       (r"openai/gpt-oss-120b:free", r"z-ai/glm-[\d.]+:free", r"deepseek/deepseek-chat.*:free",
+                        r"deepseek/deepseek-v3.*:free", r"nvidia/nemotron-\d+-ultra.*:free",
+                        r"meta-llama/llama-3\.3-70b-instruct:free", r"qwen/qwen3-235b.*:free",
+                        r"google/gemma-\d+-31b-it:free", r"mistralai/.*:free",
+                        r"openrouter/free"),  # dernier recours : routeur gratuit d'OpenRouter
                        "OpenRouter"),
 }
 MODELS_TTL = 6 * 3600
@@ -164,6 +167,10 @@ def _retry_after(r: httpx.Response) -> float:
     return 0.0
 
 
+class NoModel(ValueError):
+    """Aucun modèle de la liste du fournisseur ne correspond aux préférences : inutile de réessayer avant longtemps."""
+
+
 def _model(p: Provider, timeout: float) -> str:
     if p.model:
         return p.model
@@ -175,7 +182,8 @@ def _model(p: Provider, timeout: float) -> str:
     ids = [str(m.get("id", "")) for m in r.json().get("data", [])]
     chosen = pick_model(ids, p.prefs)
     if not chosen:
-        raise ValueError(f"aucun modèle connu parmi {len(ids)} proposés")
+        raise NoModel(f"aucun modèle connu parmi {len(ids)} proposés ({', '.join(ids[:8])}…) : "
+                      f"mettre {p.name.upper()}_MODEL")
     if chosen != st.model:
         log.info("IA en ligne %s : modèle %s", p.label, chosen)
     st.model, st.model_at = chosen, time.time()
@@ -184,8 +192,10 @@ def _model(p: Provider, timeout: float) -> str:
 
 def _extra(p: Provider, model: str) -> dict:
     """Réglages propres au fournisseur : réflexion courte (elle compte dans max_tokens et rallonge l'attente)."""
+    if p.name == "openrouter":
+        return {"reasoning": {"effort": "low"}}  # format unifié d'OpenRouter, ignoré par les modèles sans réflexion
     if "gpt-oss" in model:
-        return {"reasoning_effort": "low"} if p.name != "openrouter" else {"reasoning": {"effort": "low"}}
+        return {"reasoning_effort": "low"}
     if p.name == "gemini":
         return {"reasoning_effort": "none" if "2.5-flash" in model else "low"}
     return {}
@@ -261,8 +271,10 @@ def ask(prompt: str, timeout: float = 120, max_tokens: int | None = None, json_m
             return _ask_one(p, prompt, timeout, max_tokens, json_mode, temperature)
         except httpx.HTTPStatusError as e:
             log.info("IA en ligne %s : HTTP %s, fournisseur suivant", p.label, e.response.status_code)
+        except NoModel as e:
+            _pause(p, MAX_PAUSE, str(e)[:300])
         except Exception as e:  # noqa: BLE001
-            # délai dépassé, réseau, JSON illisible, aucun modèle : pause courte, puis le suivant
+            # délai dépassé, réseau, JSON illisible : pause courte, puis le suivant
             if _state(p.name).pause_until <= time.time():
                 _pause(p, s.llm_api_pause, f"{type(e).__name__}: {e}"[:160])
     return None
