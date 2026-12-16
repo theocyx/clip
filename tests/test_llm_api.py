@@ -121,6 +121,27 @@ def test_pick_model_prefers_stable_newest():
     assert cloud.pick_model(MODELS["https://api.mistral.ai/v1"], cloud.SPECS["mistral"].prefs) == "mistral-medium-latest"
     ors = ["x/y:free", "meta-llama/llama-3.3-70b-instruct:free", "openai/gpt-oss-120b"]  # payant : pas « :free »
     assert cloud.pick_model(ors, cloud.SPECS["openrouter"].prefs) == "meta-llama/llama-3.3-70b-instruct:free"
+    ors = ["liquid/lfm-3-1.7b:free", "z-ai/glm-5.3:free", "~z-ai/glm-latest:free", "google/gemma-4-31b-it:free",
+           "nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter/free", "z-ai/glm-5.3"]
+    assert cloud.pick_model(ors, cloud.SPECS["openrouter"].prefs) == "z-ai/glm-5.3:free"
+    assert cloud.pick_model(["x:free", "openrouter/free"], cloud.SPECS["openrouter"].prefs) == "openrouter/free"
+    gem = ["models/gemini-2.5-flash", "models/gemini-3-flash-preview", "models/gemini-3.5-flash", "models/gemini-3.8-flash",
+           "models/gemini-3.1-flash-lite", "models/gemini-flash-latest", "models/gemini-omni-1.2-flash"]
+    assert cloud.pick_model(gem, cloud.SPECS["gemini"].prefs) == "gemini-3.8-flash"
+    assert cloud.pick_model(["inkling-2-small", "qwen-3.8-27b", "gpt-oss-120b"], cloud.SPECS["cerebras"].prefs) == "gpt-oss-120b"
+
+
+def test_unknown_models_pause_provider_long(net):
+    url = cloud.SPECS["groq"].url
+    old = MODELS[url]
+    MODELS[url] = ["inconnu-1"]
+    try:
+        assert llm._ask_ollama("p") == '{"score": 7}'  # Mistral répond à la place
+        st = cloud._state("groq")
+        assert st.pause_until - time.time() > 3 * 3600
+        assert "GROQ_MODEL" in st.last_error
+    finally:
+        MODELS[url] = old
 
 
 def test_json_mode_refused_is_remembered(net):
