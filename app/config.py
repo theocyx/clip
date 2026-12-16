@@ -55,6 +55,28 @@ class Settings(BaseSettings):
     # Candidats notés par l'IA = N × clips voulus (plus de candidats = plus de chances de trouver les pépites).
     llm_pool_factor: int = 3
     llm_pool_factor_tower: int = 5  # quand la tour gaming (IA 14B rapide) répond
+    # IA en ligne gratuites (API compatibles OpenAI, app/pipeline/cloud.py) : chaque question (notes, relectures,
+    # découpage, titres, scripts d'actu…) part chez le premier fournisseur disponible, l'IA locale (tour, Ollama) ne
+    # sert plus que de secours. Quota gratuit épuisé ou erreur : ce fournisseur est mis en pause et le suivant répond.
+    # Une clé vide = fournisseur ignoré. <NOM>_MODEL impose un modèle (sinon choisi dans la liste du fournisseur).
+    llm_api_order: str = "groq,cerebras,mistral,gemini,openrouter"
+    groq_api_key: str = ""  # console.groq.com/keys
+    groq_model: str = ""
+    cerebras_api_key: str = ""  # cloud.cerebras.ai
+    cerebras_model: str = ""
+    mistral_api_key: str = ""  # console.mistral.ai (offre « Experiment » gratuite)
+    mistral_model: str = ""
+    gemini_api_key: str = ""  # aistudio.google.com/apikey
+    gemini_model: str = ""
+    openrouter_api_key: str = ""  # openrouter.ai/keys (modèles « :free »)
+    openrouter_model: str = ""
+    # Autre API compatible OpenAI (URL se terminant par /v1 en général), essayée après les fournisseurs connus.
+    llm_api_url: str = ""
+    llm_api_key: str = ""
+    llm_api_model: str = ""
+    llm_api_timeout: float = 90  # s max par question en ligne (puis fournisseur suivant)
+    llm_api_pause: float = 600  # s de pause d'un fournisseur qui a échoué sans dire quand revenir
+    llm_pool_factor_api: int = 6  # candidats notés = N × clips voulus quand l'IA en ligne répond
     # L'IA choisit le début et la fin du clip parmi les phrases autour du passage repéré (± RECUT_CONTEXT s) :
     # on garde la mise en situation et la chute au lieu d'une fenêtre calée sur le volume sonore.
     llm_recut: bool = True

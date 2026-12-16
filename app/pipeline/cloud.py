@@ -1,0 +1,280 @@
+"""IA en ligne gratuites (API compatibles OpenAI) : Groq, Cerebras, Mistral, Gemini, OpenRouter, ou une autre.
+
+Chaque question part chez le premier fournisseur disponible (ordre LLM_API_ORDER). Un fournisseur qui refuse
+(quota gratuit épuisé, erreur, délai dépassé) est mis en pause (Retry-After s'il le donne, sinon LLM_API_PAUSE s)
+et le suivant répond ; quand tous sont en pause, l'IA locale (tour gaming, Ollama) reprend. Les quotas gratuits
+s'additionnent : plus il y a de clés dans le .env, plus de questions partent en ligne.
+
+Le modèle de chaque fournisseur est choisi dans la liste de ses modèles (GET /models, relue toutes les 6 h) :
+les noms changent souvent, une préférence absente passe à la suivante au lieu de casser. <NOM>_MODEL l'impose.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+
+import httpx
+
+from ..config import get_settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Spec:
+    name: str
+    url: str
+    prefs: tuple[str, ...]  # expressions régulières sur l'id du modèle, par ordre de préférence
+    label: str = ""
+
+
+# Préférences : le plus gros modèle généraliste gratuit d'abord (meilleur juge), puis des repli plus petits.
+SPECS = {
+    "groq": Spec("groq", "https://api.groq.com/openai/v1",
+                 (r"openai/gpt-oss-120b", r"llama-3\.3-70b-versatile", r"qwen.*32b", r"openai/gpt-oss-20b"), "Groq"),
+    "cerebras": Spec("cerebras", "https://api.cerebras.ai/v1",
+                     (r"gpt-oss-120b", r"qwen-3-235b.*instruct.*", r"llama-3\.3-70b", r"qwen-3-32b"), "Cerebras"),
+    "mistral": Spec("mistral", "https://api.mistral.ai/v1",
+                    (r"mistral-medium-latest", r"mistral-large-latest", r"mistral-small-latest"), "Mistral"),
+    "gemini": Spec("gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+                   (r"(models/)?gemini-[\d.]+-flash", r"(models/)?gemini-flash-latest", r"(models/)?gemini-[\d.]+-flash-lite"),
+                   "Gemini"),
+    "openrouter": Spec("openrouter", "https://openrouter.ai/api/v1",
+                       (r"openai/gpt-oss-120b:free", r"deepseek/deepseek-chat.*:free", r"deepseek/deepseek-v3.*:free",
+                        r"meta-llama/llama-3\.3-70b-instruct:free", r"qwen/qwen3-235b.*:free", r"mistralai/.*:free"),
+                       "OpenRouter"),
+}
+MODELS_TTL = 6 * 3600
+MAX_PAUSE = 6 * 3600
+
+
+@dataclass
+class State:
+    pause_until: float = 0.0
+    model: str = ""
+    model_at: float = 0.0
+    no_json: bool = False  # le modèle refuse response_format : on demande le JSON dans le texte seulement
+    day: str = ""
+    used: int = 0
+    failed: int = 0
+    last_error: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+_STATE: dict[str, State] = {}
+_LOCK = threading.Lock()
+
+
+def _state(name: str) -> State:
+    with _LOCK:
+        return _STATE.setdefault(name, State())
+
+
+def reset() -> None:
+    """Oublie pauses, modèles et compteurs (tests, changement de .env)."""
+    with _LOCK:
+        _STATE.clear()
+
+
+def _version_key(model_id: str) -> tuple:
+    """Tri « naturel » : gemini-3.5-flash passe avant gemini-2.5-flash."""
+    return tuple(int(x) if x.isdigit() else 0 for x in re.findall(r"\d+|\D+", model_id))
+
+
+def pick_model(ids: list[str], prefs: tuple[str, ...]) -> str:
+    """Premier motif de prefs qui correspond à un modèle disponible ; à motif égal, la version la plus haute.
+    Les variantes preview / exp / image / tts / audio sont écartées quand une version stable existe."""
+    bad = re.compile(r"(image|tts|audio|vision|embed|guard|safeguard|live|native|thinking)", re.I)
+    for pat in prefs:
+        rx = re.compile(rf"^{pat}(-(preview|exp|latest|\d{{2,}}).*)?$", re.I)  # variantes datées / preview
+        found = [m for m in ids if rx.match(m) and not bad.search(m)]
+        if found:
+            stable = [m for m in found if not re.search(r"(preview|exp)", m, re.I)] or found
+            return max(stable, key=_version_key).removeprefix("models/")
+    return ""
+
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    url: str
+    key: str
+    model: str  # imposé par le .env, sinon choisi dans /models
+    prefs: tuple[str, ...]
+    label: str
+
+
+def providers() -> list[Provider]:
+    """Fournisseurs configurés (clé présente), dans l'ordre LLM_API_ORDER, puis l'API « libre » LLM_API_*."""
+    s = get_settings()
+    out = []
+    for name in [n.strip().lower() for n in s.llm_api_order.split(",") if n.strip()]:
+        spec = SPECS.get(name)
+        key = getattr(s, f"{name}_api_key", "") if spec else ""
+        if spec and key:
+            out.append(Provider(name, spec.url, key, getattr(s, f"{name}_model", ""), spec.prefs, spec.label))
+    if s.llm_api_url and s.llm_api_key and s.llm_api_model:
+        out.append(Provider("custom", s.llm_api_url.rstrip("/"), s.llm_api_key, s.llm_api_model, (), "API perso"))
+    return out
+
+
+def configured() -> bool:
+    return bool(providers())
+
+
+def ready() -> bool:
+    """Au moins un fournisseur configuré n'est pas en pause."""
+    now = time.time()
+    return any(_state(p.name).pause_until <= now for p in providers())
+
+
+def _pause(p: Provider, seconds: float, why: str) -> None:
+    st = _state(p.name)
+    seconds = min(max(seconds, 5.0), MAX_PAUSE)
+    with st.lock:
+        first = time.time() >= st.pause_until
+        st.pause_until = max(st.pause_until, time.time() + seconds)
+        st.last_error, st.failed = why, st.failed + 1
+    if first:
+        log.warning("IA en ligne %s en pause %s (%s)", p.label, _human(seconds), why)
+
+
+def _human(seconds: float) -> str:
+    return f"{seconds:.0f} s" if seconds < 120 else f"{seconds / 60:.0f} min"
+
+
+def _retry_after(r: httpx.Response) -> float:
+    """Attente demandée par le fournisseur (en-tête Retry-After, ou x-ratelimit-reset-requests de Groq)."""
+    for h in ("retry-after", "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens"):
+        v = (r.headers.get(h) or "").strip()
+        if not v:
+            continue
+        try:
+            return float(v)
+        except ValueError:
+            pass
+        # format Groq : « 2m59.56s », « 7.66s », « 1h2m »
+        parts = re.findall(r"([\d.]+)(ms|h|m|s)", v)
+        if parts:
+            mult = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+            return sum(float(n) * mult[u] for n, u in parts)
+    return 0.0
+
+
+def _model(p: Provider, timeout: float) -> str:
+    if p.model:
+        return p.model
+    st = _state(p.name)
+    if st.model and time.time() - st.model_at < MODELS_TTL:
+        return st.model
+    r = httpx.get(p.url + "/models", headers={"Authorization": f"Bearer {p.key}"}, timeout=min(timeout, 20))
+    r.raise_for_status()
+    ids = [str(m.get("id", "")) for m in r.json().get("data", [])]
+    chosen = pick_model(ids, p.prefs)
+    if not chosen:
+        raise ValueError(f"aucun modèle connu parmi {len(ids)} proposés")
+    if chosen != st.model:
+        log.info("IA en ligne %s : modèle %s", p.label, chosen)
+    st.model, st.model_at = chosen, time.time()
+    return chosen
+
+
+def _extra(p: Provider, model: str) -> dict:
+    """Réglages propres au fournisseur : réflexion courte (elle compte dans max_tokens et rallonge l'attente)."""
+    if "gpt-oss" in model:
+        return {"reasoning_effort": "low"} if p.name != "openrouter" else {"reasoning": {"effort": "low"}}
+    if p.name == "gemini":
+        return {"reasoning_effort": "none" if "2.5-flash" in model else "low"}
+    return {}
+
+
+FENCE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.S)
+
+
+def _clean(content: str) -> str:
+    """Retire un bloc ```json … ``` autour de la réponse et la réflexion <think>…</think> de certains modèles."""
+    content = re.sub(r"<think>.*?</think>", "", content or "", flags=re.S).strip()
+    m = FENCE.match(content)
+    return m.group(1) if m else content
+
+
+def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, json_mode: bool,
+             temperature: float) -> str:
+    s = get_settings()
+    st = _state(p.name)
+    model = _model(p, timeout)
+    body = {"model": model, "temperature": temperature, "messages": [{"role": "user", "content": prompt}],
+            **_extra(p, model)}
+    if max_tokens:
+        # modèles qui réfléchissent avant de répondre : la réflexion est comptée dans max_tokens, d'où la marge
+        body["max_tokens"] = max_tokens * 4
+    if json_mode and not st.no_json:
+        body["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": f"Bearer {p.key}"}
+    url = p.url + "/chat/completions"
+    r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+    if r.status_code == 400 and ("response_format" in body or "reasoning_effort" in body or "reasoning" in body):
+        # option refusée par ce modèle : on redemande sans (et on s'en souvient pour response_format)
+        txt = r.text.lower()
+        if "response_format" in body and ("response_format" in txt or "json" in txt):
+            st.no_json = True
+            body.pop("response_format")
+        else:
+            body.pop("reasoning_effort", None)
+            body.pop("reasoning", None)
+        r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+    if r.status_code == 404 and not p.model:
+        st.model_at = 0.0  # modèle retiré entre deux lectures de /models : rechoisi à la prochaine question
+    elif r.status_code in (401, 402, 403, 404, 408, 409, 429) or r.status_code >= 500:
+        wait = _retry_after(r) if r.status_code == 429 else 0.0
+        # clé refusée / pas de crédit : inutile d'insister avant longtemps
+        long = r.status_code in (401, 402, 403)
+        _pause(p, wait or (MAX_PAUSE if long else s.llm_api_pause), f"HTTP {r.status_code}")
+    r.raise_for_status()
+    data = r.json()
+    choice = (data.get("choices") or [{}])[0]
+    content = _clean((choice.get("message") or {}).get("content") or "")
+    if not content:
+        raise ValueError(f"réponse vide ({choice.get('finish_reason') or 'sans raison'})")
+    today = time.strftime("%Y-%m-%d")
+    with st.lock:
+        if st.day != today:
+            if st.day:
+                log.info("IA en ligne %s : %d question(s) le %s", p.label, st.used, st.day)
+            st.day, st.used = today, 0
+        st.used += 1
+    return content
+
+
+def ask(prompt: str, timeout: float = 120, max_tokens: int | None = None, json_mode: bool = True,
+        temperature: float = 0.5) -> str | None:
+    """Réponse du premier fournisseur disponible, None si aucun n'a répondu (l'appelant passe à l'IA locale)."""
+    s = get_settings()
+    timeout = min(timeout, s.llm_api_timeout)
+    for p in providers():
+        if _state(p.name).pause_until > time.time():
+            continue
+        try:
+            return _ask_one(p, prompt, timeout, max_tokens, json_mode, temperature)
+        except httpx.HTTPStatusError as e:
+            log.info("IA en ligne %s : HTTP %s, fournisseur suivant", p.label, e.response.status_code)
+        except Exception as e:  # noqa: BLE001
+            # délai dépassé, réseau, JSON illisible, aucun modèle : pause courte, puis le suivant
+            if _state(p.name).pause_until <= time.time():
+                _pause(p, s.llm_api_pause, f"{type(e).__name__}: {e}"[:160])
+    return None
+
+
+def status() -> list[dict]:
+    """État de chaque fournisseur configuré (tableau de bord, diagnostic)."""
+    now = time.time()
+    out = []
+    for p in providers():
+        st = _state(p.name)
+        out.append({"name": p.name, "label": p.label, "model": p.model or st.model,
+                    "paused_s": max(0, round(st.pause_until - now)), "used_today": st.used if st.day ==
+                    time.strftime("%Y-%m-%d") else 0, "failed": st.failed, "last_error": st.last_error})
+    return out

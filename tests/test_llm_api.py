@@ -1,0 +1,201 @@
+"""IA en ligne gratuites (app/pipeline/cloud.py) : toutes les questions passent par elles, un fournisseur qui
+refuse est mis en pause et le suivant répond, l'IA locale ne sert que de secours."""
+import json
+import time
+
+import httpx
+import pytest
+
+from app import health
+from app.config import get_settings
+from app.pipeline import cloud, llm, process
+
+MODELS = {
+    "https://api.groq.com/openai/v1": ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-safeguard-20b"],
+    "https://api.mistral.ai/v1": ["mistral-small-latest", "mistral-medium-latest"],
+    "https://generativelanguage.googleapis.com/v1beta/openai": [
+        "models/gemini-2.5-flash", "models/gemini-3.5-flash", "models/gemini-3.5-flash-preview-tts",
+        "models/gemini-4.0-flash-preview", "models/gemini-3.5-flash-lite"],
+}
+
+
+def resp(code, data=None, headers=None, url="https://x"):
+    return httpx.Response(code, json=data if data is not None else {}, headers=headers or {},
+                          request=httpx.Request("POST", url))
+
+
+def answer(text, reason="stop"):
+    return resp(200, {"choices": [{"message": {"content": text}, "finish_reason": reason}]})
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """Faux Internet : chaque fournisseur répond via handlers[nom], Ollama répond « local »."""
+    s = get_settings()
+    for name in cloud.SPECS:
+        monkeypatch.setattr(s, f"{name}_api_key", "")
+        monkeypatch.setattr(s, f"{name}_model", "")
+    monkeypatch.setattr(s, "groq_api_key", "gk")
+    monkeypatch.setattr(s, "mistral_api_key", "mk")
+    monkeypatch.setattr(s, "llm_api_order", "groq,cerebras,mistral,gemini,openrouter")
+    monkeypatch.setattr(s, "llm_api_url", "")
+    monkeypatch.setattr(s, "gpu_llm", False)
+    monkeypatch.setattr(s, "ollama_url", "http://ollama")
+    monkeypatch.setattr(s, "llm_api_pause", 600)
+    cloud.reset()
+    calls, bodies = [], []
+    handlers = {"groq": lambda body: answer('{"score": 8.5}'), "mistral": lambda body: answer('{"score": 7}'),
+                "gemini": lambda body: answer('{"score": 9}')}
+
+    def name_of(url):
+        return next(n for n, sp in cloud.SPECS.items() if url.startswith(sp.url))
+
+    def get(url, headers=None, timeout=None):
+        calls.append(("GET", url))
+        base = url.removesuffix("/models")
+        return resp(200, {"data": [{"id": m} for m in MODELS[base]]})
+
+    def post(url, json=None, headers=None, timeout=None):
+        if url.startswith("http://ollama"):
+            calls.append(("POST", "ollama"))
+            return resp(200, {"response": '{"score": 6}'})
+        n = name_of(url)
+        calls.append(("POST", n))
+        bodies.append((n, dict(json), headers))
+        return handlers[n](json)
+
+    monkeypatch.setattr(cloud.httpx, "get", get)
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    yield calls, bodies, handlers
+    cloud.reset()
+
+
+def posts(calls):
+    return [c[1] for c in calls if c[0] == "POST"]
+
+
+def test_every_question_goes_online_first(net):
+    calls, bodies, _ = net
+    assert llm._ask_ollama("p", priority=0) == '{"score": 8.5}'
+    assert llm._ask_ollama("p", priority=2, max_tokens=100) == '{"score": 8.5}'  # titres, actus… aussi
+    assert posts(calls) == ["groq", "groq"]
+    name, body, headers = bodies[-1]
+    assert headers["Authorization"] == "Bearer gk"
+    assert body["model"] == "openai/gpt-oss-120b"  # préféré au llama, même si listé après
+    assert body["response_format"] == {"type": "json_object"} and body["reasoning_effort"] == "low"
+    assert body["max_tokens"] == 400
+    assert ("GET", "https://api.groq.com/openai/v1/models") in calls
+    assert sum(1 for c in calls if c[0] == "GET") == 1  # liste des modèles gardée en cache
+    assert llm.provider() == "ollama" and llm.api_ready()
+
+
+def test_quota_rotates_to_next_provider_then_local(net):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: resp(429, {"error": "quota"}, {"retry-after": "120"})
+    assert llm._ask_ollama("p") == '{"score": 7}'  # Mistral prend le relais
+    left = cloud._state("groq").pause_until - time.time()
+    assert 100 < left <= 121
+    calls.clear()
+    assert llm._ask_ollama("p") == '{"score": 7}'
+    assert posts(calls) == ["mistral"]  # Groq en pause : plus sollicité
+    handlers["mistral"] = lambda body: resp(503)
+    assert llm._ask_ollama("p") == '{"score": 6}'  # tous en pause : l'IA du serveur
+    assert not llm.api_ready()
+    assert posts(calls)[-1] == "ollama"
+
+
+def test_groq_reset_header_and_formats():
+    r = httpx.Response(429, headers={"x-ratelimit-reset-requests": "2m59.56s"})
+    assert abs(cloud._retry_after(r) - 179.56) < 0.01
+    assert cloud._retry_after(httpx.Response(429, headers={"retry-after": "7"})) == 7
+    assert cloud._retry_after(httpx.Response(429, headers={"x-ratelimit-reset-tokens": "1h2m"})) == 3720
+    assert cloud._retry_after(httpx.Response(429)) == 0
+
+
+def test_pick_model_prefers_stable_newest():
+    gem = MODELS["https://generativelanguage.googleapis.com/v1beta/openai"]
+    assert cloud.pick_model(gem, cloud.SPECS["gemini"].prefs) == "gemini-3.5-flash"
+    assert cloud.pick_model(["gemini-4.0-flash-preview"], cloud.SPECS["gemini"].prefs) == "gemini-4.0-flash-preview"
+    assert cloud.pick_model(["a", "b"], cloud.SPECS["groq"].prefs) == ""
+    assert cloud.pick_model(MODELS["https://api.mistral.ai/v1"], cloud.SPECS["mistral"].prefs) == "mistral-medium-latest"
+    ors = ["x/y:free", "meta-llama/llama-3.3-70b-instruct:free", "openai/gpt-oss-120b"]  # payant : pas « :free »
+    assert cloud.pick_model(ors, cloud.SPECS["openrouter"].prefs) == "meta-llama/llama-3.3-70b-instruct:free"
+
+
+def test_json_mode_refused_is_remembered(net):
+    calls, bodies, handlers = net
+    handlers["groq"] = lambda body: (resp(400, {"error": {"message": "response_format json_object not supported"}})
+                                     if "response_format" in body else answer('```json\n{"score": 8}\n```'))
+    assert llm._ask_ollama("p") == '{"score": 8}'  # bloc ```json retiré
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    assert [("response_format" in b) for n, b, h in bodies] == [True, False, False]
+
+
+def test_empty_or_broken_answer_falls_through(net):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: answer("", reason="length")
+    assert llm._ask_ollama("p") == '{"score": 7}'
+    assert cloud._state("groq").pause_until > time.time()
+    assert "length" in cloud._state("groq").last_error
+
+
+def test_timeout_pauses_provider(net):
+    calls, _, handlers = net
+
+    def slow(body):
+        raise httpx.ReadTimeout("trop long")
+    handlers["groq"] = slow
+    assert llm._ask_ollama("p") == '{"score": 7}'
+    assert cloud._state("groq").pause_until - time.time() > 500
+
+
+def test_imposed_model_and_custom_api(net, monkeypatch):
+    calls, bodies, handlers = net
+    s = get_settings()
+    monkeypatch.setattr(s, "groq_model", "llama-3.3-70b-versatile")
+    monkeypatch.setattr(s, "mistral_api_key", "")
+    monkeypatch.setattr(s, "llm_api_order", "mistral,groq")
+    assert llm._ask_ollama("p") == '{"score": 8.5}'
+    assert bodies[-1][1]["model"] == "llama-3.3-70b-versatile" and "reasoning_effort" not in bodies[-1][1]
+    assert not [c for c in calls if c[0] == "GET"]  # modèle imposé : pas de liste
+    assert [p.name for p in cloud.providers()] == ["groq"]
+    monkeypatch.setattr(s, "llm_api_url", "https://perso/v1/")
+    monkeypatch.setattr(s, "llm_api_key", "pk")
+    monkeypatch.setattr(s, "llm_api_model", "m")
+    assert [(p.name, p.url) for p in cloud.providers()] == [("groq", cloud.SPECS["groq"].url), ("custom", "https://perso/v1")]
+
+
+def test_auth_refused_long_pause_and_alert(net, monkeypatch):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: resp(401, {"error": "bad key"})
+    assert llm._ask_ollama("p") == '{"score": 7}'
+    assert cloud._state("groq").pause_until - time.time() > 3600
+    monkeypatch.setattr(health, "ping", lambda url, timeout=5: True)
+    assert "Groq" in health.worker_problems().get("cloud_auth", "")
+
+
+def test_no_key_means_local_only(net, monkeypatch):
+    calls, _, _ = net
+    s = get_settings()
+    monkeypatch.setattr(s, "groq_api_key", "")
+    monkeypatch.setattr(s, "mistral_api_key", "")
+    assert not cloud.configured() and not llm.api_ready()
+    assert llm._ask_ollama("p") == '{"score": 6}'
+    assert posts(calls) == ["ollama"]
+    assert process.pool_factor(s) == s.llm_pool_factor
+
+
+def test_more_candidates_when_online(net):
+    s = get_settings()
+    assert process.pool_factor(s) == s.llm_pool_factor_api > s.llm_pool_factor
+
+
+def test_rate_end_to_end_with_cut(net):
+    """Une vraie notation de clip (avec choix du découpage) répondue par l'IA en ligne."""
+    _, bodies, handlers = net
+    out = {"score": 8.4, "title": "Il rate tout", "hook": "Regardez", "question": "Vous auriez fait quoi ?",
+           "quote": "", "debut": 2, "fin": 4}
+    handlers["groq"] = lambda body: answer(json.dumps(out, ensure_ascii=False))
+    rated = llm.rate("[1] (0 s) a\n[2] (3 s) b\n[3] (6 s) c\n[4] (9 s) d", "GTA 6", cut={"a": 1, "b": 4, "lo": 61, "hi": 75})
+    assert rated is not None and rated[0] >= 7 and rated[5] == (2, 4)

@@ -294,6 +294,13 @@ def recut_moment(m, moments: list, segments: list[dict], idx: list[int], choice:
     return highlights.text_between(segments, start, end)
 
 
+def pool_factor(s) -> int:
+    """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond."""
+    if llm.api_ready():
+        return max(s.llm_pool_factor_api, s.llm_pool_factor)
+    return s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor
+
+
 def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
     """Choisit et note les moments à découper."""
     s = get_settings()
@@ -319,7 +326,7 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         log.info("Chat Twitch utilisé pour repérer les moments forts (%d réactions)", int(talk.sum()))
     moments = highlights.find_moments(
         loud, segments, count=n, target=target, min_len=s.clip_min, max_len=max_len,
-        pool_factor=(s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor) if use_llm else 2, weights=tun["weights"], exclude=banned,
+        pool_factor=pool_factor(s) if use_llm else 2, weights=tun["weights"], exclude=banned,
         chat=talk, chat_weight=s.chat_weight,
     )
     if moments:

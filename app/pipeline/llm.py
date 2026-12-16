@@ -1,6 +1,7 @@
-"""IA 100 % locale (Ollama) : note les moments candidats et écrit un titre accrocheur.
+"""IA : note les moments candidats et écrit un titre accrocheur.
 
-Sans Ollama disponible, le classement repose uniquement sur l'analyse audio/texte.
+Ordre : IA en ligne gratuites (app/pipeline/cloud.py, si une clé est dans le .env), puis la tour gaming, puis
+Ollama sur le serveur. Sans aucune IA, le classement repose uniquement sur l'analyse audio/texte.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from contextlib import contextmanager
 import httpx
 
 from .. import gpu
+from . import cloud
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -152,9 +154,15 @@ def _ollama_ok() -> bool:
         return False
 
 
+def api_ready() -> bool:
+    """Une IA en ligne gratuite (app/pipeline/cloud.py) est configurée et pas en pause."""
+    return cloud.ready()
+
+
 def provider() -> str:
-    """Fournisseur actif : ollama ou none (la tour gaming allumée compte comme une IA disponible)."""
-    if get_settings().gpu_llm and gpu.can("llm"):
+    """Fournisseur actif : ollama ou none (la tour gaming allumée et l'IA en ligne comptent comme une IA
+    disponible ; le nom reste « ollama » pour l'appelant)."""
+    if (get_settings().gpu_llm and gpu.can("llm")) or api_ready():
         return "ollama"
     return "ollama" if _ollama_ok() else "none"
 
@@ -162,6 +170,11 @@ def provider() -> str:
 def tower_llm() -> bool:
     """L'IA de la tour gaming (modèle 14B sur sa carte graphique) répond aux questions en ce moment."""
     return bool(get_settings().gpu_llm and gpu.can("llm"))
+
+
+def fast_llm() -> bool:
+    """Une IA rapide répond (tour gaming ou IA en ligne) : on peut lui soumettre plus de candidats."""
+    return tower_llm() or api_ready()
 
 
 def available() -> bool:
@@ -236,6 +249,11 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
     options = {"temperature": temperature, "num_ctx": num_ctx}
     if max_tokens:
         options["num_predict"] = max_tokens
+    if cloud.configured():
+        # IA en ligne gratuite d'abord (rapide, gros modèle) ; tous les fournisseurs en pause ou en échec : IA locale
+        out = cloud.ask(prompt, timeout=timeout, max_tokens=max_tokens, json_mode=json_mode, temperature=temperature)
+        if out is not None:
+            return out
     if s.gpu_llm and gpu.can("llm"):
         # tour gaming allumée : son modèle plus gros répond ; sinon (ou si elle lâche) l'IA du serveur
         out = gpu.ask(prompt, options, json_mode, timeout)
