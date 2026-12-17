@@ -1001,6 +1001,24 @@ def stats_loop():
         stop.wait(cfg.stats_interval_hours * 3600)
 
 
+def calibrate_loop():
+    """Calibrage des IA qui notent : au démarrage (10 min après), puis chaque fois qu'une IA change de modèle ou
+    que son calibrage a plus de LLM_CALIB_DAYS jours (vérifié toutes les heures)."""
+    from .pipeline import calibrate
+    stop.wait(600)
+    while not stop.is_set():
+        if get_settings().llm_calib:
+            try:
+                res = calibrate.run(stop)
+                log.info("Calibrage des IA : %s", res.replace("\n", " ; "))
+                if "→" in res:
+                    notify.send("🎯 Calibrage des IA qui notent les clips (8 = aussi bon que nos meilleurs Shorts) :\n" + res)
+            except Exception:
+                log.exception("Calibrage des IA échoué")
+        # vérifié toutes les heures : un calibrage reporté (quota épuisé) est retenté dès que l'IA répond
+        stop.wait(3600)
+
+
 def maintenance_loop():
     stop.wait(120)
     while not stop.is_set():
@@ -1107,7 +1125,7 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     crashed = health.started("worker")
     threads = [threading.Thread(target=supervised(f), daemon=True, name=f.__name__)
-               for f in (poll_loop, record_loop, download_loop, process_loop, pretranscribe_loop, publish_loop, stats_loop, maintenance_loop,
+               for f in (poll_loop, record_loop, download_loop, process_loop, pretranscribe_loop, publish_loop, stats_loop, maintenance_loop, calibrate_loop,
                          discover_loop, news_loop, compil_loop, community_loop)]
     for t in threads:
         t.start()

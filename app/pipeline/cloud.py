@@ -264,16 +264,39 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
     return content
 
 
+_TL = threading.local()
+
+
+def last_who() -> str:
+    """« fournisseur|modèle » qui a donné la dernière réponse de ce fil ("" si aucune)."""
+    return getattr(_TL, "who", "")
+
+
 def ask(prompt: str, timeout: float = 120, max_tokens: int | None = None, json_mode: bool = True,
-        temperature: float = 0.5) -> str | None:
-    """Réponse du premier fournisseur disponible, None si aucun n'a répondu (l'appelant passe à l'IA locale)."""
+        temperature: float = 0.5, only: str | None = None, judge: str | None = None) -> str | None:
+    """Réponse du premier fournisseur disponible, None si aucun n'a répondu (l'appelant passe à l'IA locale).
+    only : ce fournisseur seulement (calibrage). judge : "rate" (note) ou "polish" (relecture) : les IA que le
+    calibrage écarte pour cette consigne (elles ne distinguent pas nos bons Shorts des mauvais) sont sautées."""
+    from . import calibrate
     s = get_settings()
     timeout = min(timeout, s.llm_api_timeout)
+    _TL.who = ""
     for p in providers():
+        if only and p.name != only:
+            continue
         if _state(p.name).pause_until > time.time():
             continue
+        if judge:
+            try:
+                known = _model(p, timeout)  # liste des modèles en cache : pas de requête en plus
+            except Exception:  # noqa: BLE001
+                known = ""  # l'erreur réapparaîtra (et mettra le fournisseur en pause) dans _ask_one
+            if known and not calibrate.usable(f"{p.name}|{known}", judge):
+                continue
         try:
-            return _ask_one(p, prompt, timeout, max_tokens, json_mode, temperature)
+            out = _ask_one(p, prompt, timeout, max_tokens, json_mode, temperature)
+            _TL.who = f"{p.name}|{p.model or _state(p.name).model}"
+            return out
         except httpx.HTTPStatusError as e:
             log.info("IA en ligne %s : HTTP %s, fournisseur suivant", p.label, e.response.status_code)
         except NoModel as e:

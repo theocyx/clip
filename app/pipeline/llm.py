@@ -17,7 +17,7 @@ from contextlib import contextmanager
 import httpx
 
 from .. import gpu
-from . import cloud
+from . import calibrate, cloud
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -241,23 +241,59 @@ def ensure_model(name: str) -> bool:
         return False
 
 
+_TL = threading.local()
+
+
+def last_judge() -> str:
+    """« ia|modèle » qui a donné la dernière réponse de ce fil (sert au calibrage des notes)."""
+    return getattr(_TL, "who", "")
+
+
+@contextmanager
+def forced(judge: str):
+    """Pendant le calibrage : toutes les questions de ce fil vont à cette IA seule (nom d'un fournisseur en ligne,
+    ou "local" pour l'IA du serveur), sans repli."""
+    prev = getattr(_TL, "force", None)
+    _TL.force = judge
+    try:
+        yield
+    finally:
+        _TL.force = prev
+
+
 def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None, num_ctx: int = 4096,
-                model: str = "", json_mode: bool = True, temperature: float = 0.5, priority: int = 2) -> str:
+                model: str = "", json_mode: bool = True, temperature: float = 0.5, priority: int = 2,
+                judge: str | None = None) -> str:
     """priority : 0 = notes et relectures des clips (passent d'abord), 2 = le reste. Le délai ne compte que le
-    temps de réponse de l'IA, pas l'attente de son tour."""
+    temps de réponse de l'IA, pas l'attente de son tour. judge : "rate" / "polish" pour une question de notation
+    (les IA en ligne écartées par le calibrage ne répondent pas)."""
     s = get_settings()
+    _TL.who = ""
+    force = getattr(_TL, "force", None)
     options = {"temperature": temperature, "num_ctx": num_ctx}
     if max_tokens:
         options["num_predict"] = max_tokens
-    if cloud.configured():
+    if force and force != "local":
+        out = cloud.ask(prompt, timeout=timeout, max_tokens=max_tokens, json_mode=json_mode, temperature=temperature,
+                        only=force)
+        if out is None:
+            raise RuntimeError(f"IA en ligne {force} sans réponse")
+        _TL.who = cloud.last_who()
+        return out
+    if force == "local":
+        priority = 2  # calibrage de l'IA du serveur : la production passe avant
+    elif cloud.configured():
         # IA en ligne gratuite d'abord (rapide, gros modèle) ; tous les fournisseurs en pause ou en échec : IA locale
-        out = cloud.ask(prompt, timeout=timeout, max_tokens=max_tokens, json_mode=json_mode, temperature=temperature)
+        out = cloud.ask(prompt, timeout=timeout, max_tokens=max_tokens, json_mode=json_mode, temperature=temperature,
+                        judge=judge)
         if out is not None:
+            _TL.who = cloud.last_who()
             return out
-    if s.gpu_llm and gpu.can("llm"):
+    if not force and s.gpu_llm and gpu.can("llm"):
         # tour gaming allumée : son modèle plus gros répond ; sinon (ou si elle lâche) l'IA du serveur
         out = gpu.ask(prompt, options, json_mode, timeout)
         if out is not None:
+            _TL.who = "tower|llm"
             return out
     if not s.ollama_url:
         raise RuntimeError("IA indisponible (tour gaming éteinte, pas d'Ollama sur le serveur)")
@@ -274,10 +310,11 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
             body.pop("think")  # ancien modèle qui refuse l'option : on redemande sans
             r = httpx.post(f"{s.ollama_url}/api/generate", json=body, timeout=timeout)
     r.raise_for_status()
+    _TL.who = f"ollama|{body['model']}"
     return r.json()["response"]
 
 
-def _ask_judge(prompt: str, max_tokens: int, read):
+def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrated: bool = True):
     """Question de notation : gros modèle (OLLAMA_RATE_MODEL) d'abord, puis le petit si le gros dépasse son délai,
     plante ou répond un JSON illisible. read(texte) → résultat ou None. Lève l'erreur si les deux échouent."""
     s = get_settings()
@@ -287,8 +324,14 @@ def _ask_judge(prompt: str, max_tokens: int, read):
     for i, model in enumerate(tries):
         try:
             out = read(_ask_ollama(prompt, timeout=s.llm_rate_timeout, max_tokens=max_tokens, model=model,
-                                   priority=0, temperature=0.4))
+                                   priority=0, temperature=0.4, judge=kind))
             if out is not None:
+                if calibrated and out[0] > 0:
+                    # échelle propre à chaque IA ramenée sur la nôtre : 8 = aussi bon que nos meilleurs Shorts
+                    note = calibrate.adjust(last_judge(), kind, out[0])
+                    if note != out[0]:
+                        log.debug("Note %s (%s) : %.1f brute → %.1f calibrée", last_judge(), kind, out[0], note)
+                    out = (note, *out[1:])
                 return out
             err = ValueError("réponse illisible")
         except Exception as e:  # noqa: BLE001
@@ -300,7 +343,7 @@ def _ask_judge(prompt: str, max_tokens: int, read):
 
 def rate(text: str, video_title: str, which: str | None = None, guidance: str = "",
          recent: list[str] | None = None, streamer: str = "", hint: str = "",
-         cut: dict | None = None) -> tuple | None:
+         cut: dict | None = None, calibrated: bool = True) -> tuple | None:
     """guidance : leçons tirées des clips déjà publiés (voir app/learning.py), ajoutées au prompt.
 
     recent : titres déjà utilisés, que l'IA ne doit pas reprendre. streamer : nom à citer dans le titre.
@@ -327,13 +370,13 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     try:
         if which == "ollama":
             if not cut:
-                return _ask_judge(prompt, RATE_TOKENS, parse)
+                return _ask_judge(prompt, RATE_TOKENS, parse, "rate", calibrated)
 
             def read(content: str):
                 out = parse(content)
                 return None if out is None else (*out, parse_cut(content))
 
-            return _ask_judge(prompt, RATE_TOKENS, read)
+            return _ask_judge(prompt, RATE_TOKENS, read, "rate", calibrated)
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
     return None
@@ -393,7 +436,7 @@ Réponds UNIQUEMENT en JSON : {{"criteres": {{"accroche": <0-10>, "autonome": <0
 
 
 def polish(text: str, title: str, hook: str = "", guidance: str = "",
-           recent: list[str] | None = None) -> tuple[float, str, str] | None:
+           recent: list[str] | None = None, calibrated: bool = True) -> tuple[float, str, str] | None:
     """Deuxième lecture avant l'envoi, avec les leçons tirées des stats : (note, titre, question) ou None."""
     if not text.strip() or provider() != "ollama":
         return None
@@ -414,7 +457,7 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
                 str(data.get("title", "")).strip().strip('"')[:90], str(data.get("question", "")).strip().strip('"')[:90])
 
     try:
-        return _ask_judge(prompt, POLISH_TOKENS, read)
+        return _ask_judge(prompt, POLISH_TOKENS, read, "polish", calibrated)
     except Exception as e:
         log.warning("Relecture IA échouée : %s", e)
         return None

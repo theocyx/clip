@@ -78,6 +78,21 @@ class Settings(BaseSettings):
     llm_api_pause: float = 600  # s de pause d'un fournisseur qui a échoué sans dire quand revenir
     llm_api_busy_pause: float = 60  # s de pause d'un fournisseur surchargé (503, 500, 408…) sans Retry-After
     llm_pool_factor_api: int = 6  # candidats notés = N × clips voulus quand l'IA en ligne répond
+    # Calibrage des IA qui notent (app/pipeline/calibrate.py) : chaque IA note nos meilleurs et nos pires Shorts
+    # publiés, ses notes sont décalées pour que nos meilleurs valent LLM_CALIB_TARGET. 16/12 : nos Shorts à 1 000 -
+    # 28 500 vues recevaient ~4/10, le minimum de 8 était inatteignable. Une IA qui ne les distingue pas (écart des
+    # médianes < LLM_CALIB_MIN_GAP) ne note plus les clips.
+    llm_calib: bool = True
+    llm_calib_target: float = 8
+    llm_calib_min_gap: float = 0.5
+    llm_calib_days: float = 7  # recalibrage chaque semaine (et à chaque changement de modèle)
+    llm_calib_n: int = 12  # Shorts par groupe (meilleurs / pires)
+    llm_calib_local: bool = True  # calibrer aussi l'IA du serveur (Ollama), plus lent, passe après la production
+    llm_calib_tries: int = 3
+    llm_calib_retry_wait: float = 20
+    llm_calib_max_wait: float = 180  # IA en pause plus longtemps (quota, surcharge) : calibrage reporté d'1 h
+    llm_calib_budget: float = 1500  # s max pour calibrer une IA en ligne (48 questions), sinon reporté
+    llm_calib_budget_local: float = 5400  # l'IA du serveur répond en ~1 min
     # L'IA choisit le début et la fin du clip parmi les phrases autour du passage repéré (± RECUT_CONTEXT s) :
     # on garde la mise en situation et la chute au lieu d'une fenêtre calée sur le volume sonore.
     llm_recut: bool = True
