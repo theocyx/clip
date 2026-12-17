@@ -91,6 +91,7 @@ def net(monkeypatch):
     monkeypatch.setattr(s, "learning", False)
     cloud.reset()
     calibrate.save({})
+    calibrate._save_partial({})
     calls = []
 
     def get(url, headers=None, timeout=None):
@@ -233,3 +234,30 @@ def test_paused_judge_postponed_quickly(shorts, net, monkeypatch):
     t = time.time()
     assert calibrate.measure("groq", top, flop) == {}
     assert time.time() - t < 2
+
+
+def test_interrupted_calibration_resumes(shorts, net, monkeypatch):
+    """Quota épuisé au milieu : les notes obtenues sont gardées, la mesure reprend où elle s'était arrêtée."""
+    calls = net
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_calib_local", False)
+    monkeypatch.setattr(s, "llm_api_order", "groq")
+    n = {"groq": 0}
+
+    def groq(url, json=None, headers=None, timeout=None):
+        if "groq" not in url:
+            return resp(500, {})
+        n["groq"] += 1
+        if n["groq"] == 6:  # 6e question : quota épuisé pour 10 min
+            return httpx.Response(429, json={}, headers={"retry-after": "600"}, request=httpx.Request("POST", url))
+        return answer(4 if "TOPCLIP" in json["messages"][0]["content"] else 2)
+    monkeypatch.setattr(cloud.httpx, "post", groq)
+    top, flop = calibrate.reference()
+    assert calibrate.measure("groq", top, flop) == {}
+    part = calibrate._load_partial()
+    assert sum(len(v["top"]) + len(v["flop"]) for v in part.values()) == 5
+    cloud._state("groq").pause_until = 0  # le quota revient
+    res = calibrate.measure("groq", top, flop)
+    assert res["groq|openai/gpt-oss-120b|rate"]["shift"] == 4 and res["groq|openai/gpt-oss-120b|rate"]["n"] == [6, 6]
+    assert n["groq"] == 24 + 1  # 24 notes en tout (2 consignes × 12 Shorts) + la question refusée, rien de refait
+    assert calibrate._load_partial() == {}  # mesure finie : brouillon effacé

@@ -192,28 +192,70 @@ def _note(item: dict, kind: str, guidance: str) -> tuple[float, str] | None:
     return (float(out[0]), who) if out and out[0] > 0 and who else None
 
 
+PARTIAL = "judge_calibration_partial"
+
+
+def _load_partial() -> dict:
+    """Notes déjà obtenues d'un calibrage interrompu {"<ia>|<modèle>|<kind>": {"top": {clip: note}, "flop": …}}.
+    Gardées LLM_CALIB_DAYS jours : un quota épuisé ou l'IA du serveur occupée par la production ne fait plus tout
+    recommencer (17/12 : calibrage de l'IA du serveur abandonné après 1 h 30, à refaire de zéro)."""
+    try:
+        from .. import db
+        from ..models import Setting
+        with db.session() as s:
+            row = s.get(Setting, PARTIAL)
+        data = json.loads(row.value) if row and row.value else {}
+    except Exception as e:  # noqa: BLE001
+        log.warning("Calibrage en cours illisible : %s", e)
+        return {}
+    old = time.time() - get_settings().llm_calib_days * 86400
+    return {k: v for k, v in data.items() if v.get("at", 0) >= old}
+
+
+def _save_partial(data: dict) -> None:
+    from .. import db
+    from ..models import Setting, now
+    with db.session() as s:
+        row = s.get(Setting, PARTIAL) or Setting(key=PARTIAL)
+        row.value, row.updated_at = json.dumps(data, ensure_ascii=False, sort_keys=True), now()
+        s.add(row)
+        s.commit()
+
+
 def measure(judge: str, top: list[dict], flop: list[dict], stop=None) -> dict[str, dict]:
-    """Notes de l'IA `judge` sur les deux groupes, pour chaque consigne : {"<ia>|<modèle>|<kind>": stats}."""
+    """Notes de l'IA `judge` sur les deux groupes, pour chaque consigne : {"<ia>|<modèle>|<kind>": stats}.
+    {} si la mesure est interrompue (quota, surcharge, trop lent) : les notes déjà obtenues sont gardées et la
+    mesure reprend là où elle s'est arrêtée au passage suivant."""
     from .. import learning
-    from . import llm
+    from . import cloud, llm
     s = get_settings()
     guidance = learning.guidance(learning.current())
-    from . import cloud
     wait = stop.wait if stop is not None else time.sleep
     deadline = time.time() + (s.llm_calib_budget_local if judge == "local" else s.llm_calib_budget)
-    got: dict[tuple[str, str], dict[str, list[float]]] = {}
+    family = "ollama|" if judge == "local" else f"{judge}|"  # l'IA du serveur peut répondre avec son petit modèle
+    part = _load_partial()
+
+    def done(kind: str, group: str, cid: int) -> bool:
+        return any(str(cid) in v.get(group, {}) for k, v in part.items()
+                   if k.startswith(family) and k.endswith(f"|{kind}"))
+
+    total = 2 * len(KINDS) * len(top)
     for kind in KINDS:
         for group, items in (("top", top), ("flop", flop)):
             for item in items:
                 if stop is not None and stop.is_set():
                     return {}
+                if done(kind, group, item["clip"]):
+                    continue
                 res = None
                 for _ in range(s.llm_calib_tries):
                     paused = cloud._state(judge).pause_until - time.time() if judge != "local" else 0
                     if paused > s.llm_calib_max_wait or time.time() > deadline:
-                        # quota épuisé, IA surchargée ou trop lente : on réessaiera au prochain passage (1 h)
-                        log.info("Calibrage de %s reporté (%s)", judge,
-                                 f"IA en pause {paused / 60:.0f} min" if paused > 0 else "trop lent")
+                        have = sum(len(v.get("top", {})) + len(v.get("flop", {}))
+                                   for k, v in part.items() if k.startswith(family))
+                        # quota épuisé, IA surchargée ou trop lente : la suite au prochain passage (1 h)
+                        log.info("Calibrage de %s reporté (%s), %d/%d notes déjà obtenues", judge,
+                                 f"IA en pause {paused / 60:.0f} min" if paused > 0 else "trop lent", have, total)
                         return {}
                     if paused > 0:
                         wait(paused + 1)
@@ -227,16 +269,25 @@ def measure(judge: str, top: list[dict], flop: list[dict], stop=None) -> dict[st
                     if not (judge != "local" and cloud._state(judge).pause_until > time.time()):
                         wait(s.llm_calib_retry_wait)
                 if res:
-                    got.setdefault((res[1], kind), {"top": [], "flop": []})[group].append(res[0])
+                    entry = part.setdefault(f"{res[1]}|{kind}", {"top": {}, "flop": {}})
+                    entry[group][str(item["clip"])] = res[0]
+                    entry["at"] = time.time()
+                    _save_partial(part)
+    ids = {"top": {str(it["clip"]) for it in top}, "flop": {str(it["clip"]) for it in flop}}
     out = {}
-    for (who, kind), g in got.items():
+    for key, v in part.items():
+        if not key.startswith(family):
+            continue
+        g = {grp: [n for cid, n in v.get(grp, {}).items() if cid in ids[grp]] for grp in ("top", "flop")}
         if min(len(g["top"]), len(g["flop"])) < max(3, len(top) // 2):
-            log.info("Calibrage %s (%s) : trop peu de réponses (%d / %d)", who, kind, len(g["top"]), len(g["flop"]))
+            log.info("Calibrage %s : trop peu de réponses (%d / %d)", key, len(g["top"]), len(g["flop"]))
             continue
         mt, mf = statistics.median(g["top"]), statistics.median(g["flop"])
-        out[f"{who}|{kind}"] = {"shift": round(s.llm_calib_target - mt, 2), "top": round(mt, 2), "flop": round(mf, 2),
-                                "gap": round(mt - mf, 2), "ok": mt - mf >= s.llm_calib_min_gap,
-                                "n": [len(g["top"]), len(g["flop"])], "at": time.time()}
+        out[key] = {"shift": round(s.llm_calib_target - mt, 2), "top": round(mt, 2), "flop": round(mf, 2),
+                    "gap": round(mt - mf, 2), "ok": mt - mf >= s.llm_calib_min_gap,
+                    "n": [len(g["top"]), len(g["flop"])], "at": time.time()}
+    # mesure complète : on repart de zéro au prochain calibrage
+    _save_partial({k: v for k, v in part.items() if not k.startswith(family)})
     return out
 
 
