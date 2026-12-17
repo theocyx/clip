@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     # découpage, titres, scripts d'actu…) part chez le premier fournisseur disponible, l'IA locale (tour, Ollama) ne
     # sert plus que de secours. Quota gratuit épuisé ou erreur : ce fournisseur est mis en pause et le suivant répond.
     # Une clé vide = fournisseur ignoré. <NOM>_MODEL impose un modèle (sinon choisi dans la liste du fournisseur).
-    llm_api_order: str = "groq,cerebras,mistral,gemini,openrouter"
+    llm_api_order: str = "groq,cerebras,nvidia,mistral,gemini,zai,cloudflare,openrouter,cohere"
     groq_api_key: str = ""  # console.groq.com/keys
     groq_model: str = ""
     cerebras_api_key: str = ""  # cloud.cerebras.ai
@@ -70,6 +70,15 @@ class Settings(BaseSettings):
     gemini_model: str = ""
     openrouter_api_key: str = ""  # openrouter.ai/keys (modèles « :free »)
     openrouter_model: str = ""
+    nvidia_api_key: str = ""  # build.nvidia.com (clé nvapi-…, gratuite pour le prototypage)
+    nvidia_model: str = ""
+    zai_api_key: str = ""  # z.ai/manage-apikey/apikey-list (modèles GLM Flash gratuits)
+    zai_model: str = ""
+    cloudflare_api_key: str = ""  # dash.cloudflare.com/profile/api-tokens (droit « Workers AI »)
+    cloudflare_account_id: str = ""  # identifiant du compte (tableau de bord Cloudflare, colonne de droite)
+    cloudflare_model: str = ""
+    cohere_api_key: str = ""  # dashboard.cohere.com/api-keys (clé d'essai : 1 000 questions/mois)
+    cohere_model: str = ""
     # Autre API compatible OpenAI (URL se terminant par /v1 en général), essayée après les fournisseurs connus.
     llm_api_url: str = ""
     llm_api_key: str = ""

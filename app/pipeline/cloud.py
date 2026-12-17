@@ -1,4 +1,5 @@
-"""IA en ligne gratuites (API compatibles OpenAI) : Groq, Cerebras, Mistral, Gemini, OpenRouter, ou une autre.
+"""IA en ligne gratuites (API compatibles OpenAI) : Groq, Cerebras, NVIDIA, Mistral, Gemini, Z.ai, Cloudflare,
+OpenRouter, Cohere, ou une autre.
 
 Chaque question part chez le premier fournisseur disponible (ordre LLM_API_ORDER). Un fournisseur qui refuse
 (quota gratuit épuisé, erreur, délai dépassé) est mis en pause (Retry-After s'il le donne, sinon LLM_API_PAUSE s)
@@ -7,6 +8,8 @@ s'additionnent : plus il y a de clés dans le .env, plus de questions partent en
 
 Le modèle de chaque fournisseur est choisi dans la liste de ses modèles (GET /models, relue toutes les 6 h) :
 les noms changent souvent, une préférence absente passe à la suivante au lieu de casser. <NOM>_MODEL l'impose.
+Un fournisseur qui ne publie pas sa liste utilise son modèle gratuit connu (Spec.fallback). Chaque nouvelle IA est
+calibrée sur nos Shorts (app/pipeline/calibrate.py) : celles qui notent mal ne notent plus les clips.
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ class Spec:
     url: str
     prefs: tuple[str, ...]  # expressions régulières sur l'id du modèle, par ordre de préférence
     label: str = ""
+    fallback: str = ""  # modèle pris quand le fournisseur ne publie pas sa liste (/models absent ou vide)
 
 
 # Préférences : le plus gros modèle généraliste gratuit d'abord (meilleur juge), puis des repli plus petits.
@@ -49,6 +53,20 @@ SPECS = {
                         r"google/gemma-\d+-31b-it:free", r"mistralai/.*:free",
                         r"openrouter/free"),  # dernier recours : routeur gratuit d'OpenRouter
                        "OpenRouter"),
+    # build.nvidia.com : gros modèles ouverts gratuits pour le prototypage (≈ 40 requêtes/min), clé nvapi-…
+    "nvidia": Spec("nvidia", "https://integrate.api.nvidia.com/v1",
+                   (r"openai/gpt-oss-120b", r"deepseek-ai/deepseek-v[\d.]+", r"qwen/qwen3-235b-a22b.*",
+                    r"moonshotai/kimi-k2-instruct.*", r"meta/llama-3\.3-70b-instruct"),
+                   "NVIDIA", "openai/gpt-oss-120b"),
+    # z.ai : modèles GLM « Flash » gratuits
+    "zai": Spec("zai", "https://api.z.ai/api/paas/v4", (r"glm-[\d.]+-flash",), "Z.ai (GLM)", "glm-4.7-flash"),
+    # Cloudflare Workers AI : 10 000 neurones/jour gratuits ; l'URL contient l'identifiant du compte
+    "cloudflare": Spec("cloudflare", "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1",
+                       (r"@cf/openai/gpt-oss-120b", r"@cf/meta/llama-3\.3-70b-instruct-fp8-fast"),
+                       "Cloudflare", "@cf/openai/gpt-oss-120b"),
+    # Cohere : clé d'essai gratuite, 1 000 questions/mois
+    "cohere": Spec("cohere", "https://api.cohere.ai/compatibility/v1", (r"command-a-\d{2}-\d{4}",), "Cohere",
+                   "command-a-03-2025"),
 }
 MODELS_TTL = 6 * 3600
 MAX_PAUSE = 6 * 3600
@@ -108,6 +126,7 @@ class Provider:
     model: str  # imposé par le .env, sinon choisi dans /models
     prefs: tuple[str, ...]
     label: str
+    fallback: str = ""
 
 
 def providers() -> list[Provider]:
@@ -117,8 +136,13 @@ def providers() -> list[Provider]:
     for name in [n.strip().lower() for n in s.llm_api_order.split(",") if n.strip()]:
         spec = SPECS.get(name)
         key = getattr(s, f"{name}_api_key", "") if spec else ""
-        if spec and key:
-            out.append(Provider(name, spec.url, key, getattr(s, f"{name}_model", ""), spec.prefs, spec.label))
+        url = spec.url if spec else ""
+        if "{account}" in url:
+            account = getattr(s, f"{name}_account_id", "").strip()
+            url = url.format(account=account) if account else ""  # identifiant du compte manquant : ignoré
+        if spec and key and url:
+            out.append(Provider(name, url, key, getattr(s, f"{name}_model", ""), spec.prefs, spec.label,
+                                spec.fallback))
     if s.llm_api_url and s.llm_api_key and s.llm_api_model:
         out.append(Provider("custom", s.llm_api_url.rstrip("/"), s.llm_api_key, s.llm_api_model, (), "API perso"))
     return out
@@ -178,9 +202,24 @@ def _model(p: Provider, timeout: float) -> str:
     if st.model and time.time() - st.model_at < MODELS_TTL:
         return st.model
     r = httpx.get(p.url + "/models", headers={"Authorization": f"Bearer {p.key}"}, timeout=min(timeout, 20))
-    r.raise_for_status()
-    ids = [str(m.get("id", "")) for m in r.json().get("data", [])]
+    code = r.status_code
+    if code in (401, 402, 403):
+        _pause(p, MAX_PAUSE, f"HTTP {code}")  # clé refusée : alerte santé, inutile d'insister
+    elif code == 429 or code >= 500:
+        _pause(p, _retry_after(r) or get_settings().llm_api_busy_pause, f"HTTP {code}")
+    ids: list[str] = []
+    if r.is_success:
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        rows = data.get("data") if isinstance(data, dict) else None
+        ids = [str(m.get("id", "")) for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
+    elif not (p.fallback and code in (404, 405)):
+        r.raise_for_status()
     chosen = pick_model(ids, p.prefs)
+    if not chosen and not ids and p.fallback:
+        chosen = p.fallback  # liste non publiée : modèle connu de ce fournisseur
     if not chosen:
         raise NoModel(f"aucun modèle connu parmi {len(ids)} proposés ({', '.join(ids[:8])}…) : "
                       f"mettre {p.name.upper()}_MODEL")
@@ -198,6 +237,8 @@ def _extra(p: Provider, model: str) -> dict:
         return {"reasoning_effort": "low"}
     if p.name == "gemini":
         return {"reasoning_effort": "none" if "2.5-flash" in model else "low"}
+    if p.name == "zai":
+        return {"thinking": {"type": "disabled"}}  # GLM réfléchit par défaut
     return {}
 
 
@@ -226,17 +267,19 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
     headers = {"Authorization": f"Bearer {p.key}"}
     url = p.url + "/chat/completions"
     r = httpx.post(url, json=body, headers=headers, timeout=timeout)
-    if r.status_code == 400 and ("response_format" in body or "reasoning_effort" in body or "reasoning" in body):
+    if r.status_code == 400 and any(k in body for k in ("response_format", "reasoning_effort", "reasoning", "thinking")):
         # option refusée par ce modèle : on redemande sans (et on s'en souvient pour response_format)
         txt = r.text.lower()
         if "response_format" in body and ("response_format" in txt or "json" in txt):
             st.no_json = True
             body.pop("response_format")
         else:
-            body.pop("reasoning_effort", None)
-            body.pop("reasoning", None)
+            for k in ("reasoning_effort", "reasoning", "thinking"):
+                body.pop(k, None)
         r = httpx.post(url, json=body, headers=headers, timeout=timeout)
-    if r.status_code == 404 and not p.model:
+    if r.status_code == 404 and not p.model and model == p.fallback:
+        _pause(p, MAX_PAUSE, f"modèle {model} introuvable : mettre {p.name.upper()}_MODEL")
+    elif r.status_code == 404 and not p.model:
         st.model_at = 0.0  # modèle retiré entre deux lectures de /models : rechoisi à la prochaine question
     elif r.status_code in (401, 402, 403, 404, 408, 409, 429) or r.status_code >= 500:
         code = r.status_code

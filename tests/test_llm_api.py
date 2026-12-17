@@ -232,3 +232,104 @@ def test_rate_end_to_end_with_cut(net):
     handlers["groq"] = lambda body: answer(json.dumps(out, ensure_ascii=False))
     rated = llm.rate("[1] (0 s) a\n[2] (3 s) b\n[3] (6 s) c\n[4] (9 s) d", "GTA 6", cut={"a": 1, "b": 4, "lo": 61, "hi": 75})
     assert rated is not None and rated[0] >= 7 and rated[5] == (2, 4)
+
+
+def _one(monkeypatch, name, models_resp, chat):
+    """Un seul fournisseur configuré, réponses de /models et /chat/completions imposées."""
+    s = get_settings()
+    for n in cloud.SPECS:
+        monkeypatch.setattr(s, f"{n}_api_key", "")
+        monkeypatch.setattr(s, f"{n}_model", "")
+    monkeypatch.setattr(s, f"{name}_api_key", "k")
+    monkeypatch.setattr(s, "llm_api_order", name)
+    monkeypatch.setattr(s, "llm_api_url", "")
+    monkeypatch.setattr(s, "gpu_llm", False)
+    monkeypatch.setattr(s, "ollama_url", "http://ollama")
+    cloud.reset()
+    sent = []
+
+    def get(url, headers=None, timeout=None):
+        sent.append(("GET", url, None))
+        return models_resp
+
+    def post(url, json=None, headers=None, timeout=None):
+        if url.startswith("http://ollama"):
+            sent.append(("POST", "ollama", None))
+            return resp(200, {"response": '{"score": 6}'})
+        sent.append(("POST", url, dict(json)))
+        return chat(json)
+
+    monkeypatch.setattr(cloud.httpx, "get", get)
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    return sent
+
+
+def test_new_providers_models():
+    sp = cloud.SPECS
+    nv = ["meta/llama-3.3-70b-instruct", "openai/gpt-oss-120b", "nvidia/llama-3.1-nemoguard-8b-content-safety"]
+    assert cloud.pick_model(nv, sp["nvidia"].prefs) == "openai/gpt-oss-120b"
+    assert cloud.pick_model(["deepseek-ai/deepseek-v3.1", "meta/llama-3.3-70b-instruct"],
+                            sp["nvidia"].prefs) == "deepseek-ai/deepseek-v3.1"
+    assert cloud.pick_model(["glm-4.5-flash", "glm-4.7-flash", "glm-4.6v-flash", "glm-5"], sp["zai"].prefs) == "glm-4.7-flash"
+    assert cloud.pick_model(["@cf/meta/llama-3.3-70b-instruct-fp8-fast"], sp["cloudflare"].prefs) == \
+        "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    assert all(s.fallback for n, s in sp.items() if n in ("nvidia", "zai", "cloudflare", "cohere"))
+
+
+def test_unlisted_models_use_fallback_and_glm_thinks_less(monkeypatch):
+    sent = _one(monkeypatch, "zai", resp(404, {"error": "not found"}), lambda body: answer('{"score": 8}'))
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    _, url, body = sent[-1]
+    assert url == "https://api.z.ai/api/paas/v4/chat/completions"
+    assert body["model"] == "glm-4.7-flash" and body["thinking"] == {"type": "disabled"}
+    cloud.reset()
+
+
+def test_cohere_without_model_list(monkeypatch):
+    sent = _one(monkeypatch, "cohere", resp(200, {"models": []}), lambda body: answer('{"score": 8}'))
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    assert sent[-1][2]["model"] == "command-a-03-2025"
+    cloud.reset()
+
+
+def test_cloudflare_needs_account_id(monkeypatch):
+    sent = _one(monkeypatch, "cloudflare", resp(404), lambda body: answer('{"score": 8}'))
+    s = get_settings()
+    monkeypatch.setattr(s, "cloudflare_account_id", "")
+    assert cloud.providers() == []  # clé sans identifiant de compte : ignoré
+    monkeypatch.setattr(s, "cloudflare_account_id", "abc123")
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    _, url, body = sent[-1]
+    assert url == "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1/chat/completions"
+    assert body["model"] == "@cf/openai/gpt-oss-120b"
+    cloud.reset()
+
+
+def test_thinking_option_refused_is_dropped(monkeypatch):
+    def chat(body):
+        if "thinking" in body:
+            return resp(400, {"error": {"message": "unknown field thinking"}})
+        return answer('{"score": 8}')
+    sent = _one(monkeypatch, "zai", resp(404), chat)
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    assert "thinking" not in sent[-1][2]
+    cloud.reset()
+
+
+def test_fallback_model_gone_pauses_long(monkeypatch):
+    _one(monkeypatch, "zai", resp(404), lambda body: resp(404, {"error": "model not found"}))
+    assert llm._ask_ollama("p") == '{"score": 6}'  # IA du serveur
+    st = cloud._state("zai")
+    assert st.pause_until - time.time() > 3 * 3600 and "ZAI_MODEL" in st.last_error
+    cloud.reset()
+
+
+def test_key_refused_on_model_list_pauses_and_alerts(monkeypatch):
+    sent = _one(monkeypatch, "nvidia", resp(401, {"error": "bad key"}), lambda body: answer('{"score": 8}'))
+    assert llm._ask_ollama("p") == '{"score": 6}'
+    assert cloud._state("nvidia").pause_until - time.time() > 3600
+    assert llm._ask_ollama("p") == '{"score": 6}'
+    assert sum(1 for m, *_ in sent if m == "GET") == 1  # en pause : plus de requête
+    assert "NVIDIA" in health.worker_problems().get("cloud_auth", "")
+    cloud.reset()
