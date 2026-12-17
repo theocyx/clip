@@ -59,7 +59,9 @@ class Settings(BaseSettings):
     # découpage, titres, scripts d'actu…) part chez le premier fournisseur disponible, l'IA locale (tour, Ollama) ne
     # sert plus que de secours. Quota gratuit épuisé ou erreur : ce fournisseur est mis en pause et le suivant répond.
     # Une clé vide = fournisseur ignoré. <NOM>_MODEL impose un modèle (sinon choisi dans la liste du fournisseur).
-    llm_api_order: str = "groq,cerebras,nvidia,mistral,gemini,zai,cloudflare,openrouter,cohere"
+    llm_api_order: str = ("groq,cerebras,nvidia,mistral,gemini,zai,vercel,munito,cloudflare,gonka,inferbase,"
+                          "freeinference,logfare,merkium,llmkiwi,zro,kilo,routeway,requesty,anyapi,bazaarlink,"
+                          "together,openrouter,cohere")
     groq_api_key: str = ""  # console.groq.com/keys
     groq_model: str = ""
     cerebras_api_key: str = ""  # cloud.cerebras.ai
@@ -79,6 +81,36 @@ class Settings(BaseSettings):
     cloudflare_model: str = ""
     cohere_api_key: str = ""  # dashboard.cohere.com/api-keys (clé d'essai : 1 000 questions/mois)
     cohere_model: str = ""
+    vercel_api_key: str = ""  # vercel.com → AI Gateway → API Keys (5 $ offerts/mois)
+    vercel_model: str = ""
+    munito_api_key: str = ""  # munito.ai (2 M jetons/jour, téléphone vérifié)
+    munito_model: str = ""
+    gonka_api_key: str = ""  # gonkabroker.com (1 M jetons/mois)
+    gonka_model: str = ""
+    inferbase_api_key: str = ""  # inferbase.ai (5 000 questions/mois)
+    inferbase_model: str = ""
+    freeinference_api_key: str = ""  # freeinference.org
+    freeinference_model: str = ""
+    logfare_api_key: str = ""  # logfare.ai (2 500 questions/jour)
+    logfare_model: str = ""
+    merkium_api_key: str = ""  # merkium.nl
+    merkium_model: str = ""
+    llmkiwi_api_key: str = ""  # llm.kiwi
+    llmkiwi_model: str = ""
+    zro_api_key: str = ""  # zro.moonmath.ai
+    zro_model: str = ""
+    kilo_api_key: str = ""  # kilo.ai
+    kilo_model: str = ""
+    routeway_api_key: str = ""  # routeway.ai (200 questions/jour)
+    routeway_model: str = ""
+    requesty_api_key: str = ""  # requesty.ai (200 questions/jour)
+    requesty_model: str = ""
+    anyapi_api_key: str = ""  # anyapi.ai (100 000 jetons/jour)
+    anyapi_model: str = ""
+    bazaarlink_api_key: str = ""  # bazaarlink.ai
+    bazaarlink_model: str = ""
+    together_api_key: str = ""  # together.ai (modèle gratuit Bonsai 27B)
+    together_model: str = ""
     # Autre API compatible OpenAI (URL se terminant par /v1 en général), essayée après les fournisseurs connus.
     llm_api_url: str = ""
     llm_api_key: str = ""
