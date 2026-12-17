@@ -333,3 +333,41 @@ def test_key_refused_on_model_list_pauses_and_alerts(monkeypatch):
     assert sum(1 for m, *_ in sent if m == "GET") == 1  # en pause : plus de requête
     assert "NVIDIA" in health.worker_problems().get("cloud_auth", "")
     cloud.reset()
+
+
+def test_gateways_pick_big_open_models():
+    sp = cloud.SPECS
+    pick = cloud.pick_model
+    vercel = ["openai/gpt-5", "anthropic/claude-x", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "meta/llama-3.3-70b"]
+    assert pick(vercel, sp["vercel"].prefs) == "openai/gpt-oss-120b"
+    assert pick(["deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen3-235B-A22B-Instruct-2507"], sp["zro"].prefs) == \
+        "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert pick(["moonshotai/kimi-k2-thinking", "Qwen/Qwen3-235B-A22B-Instruct-2507"], sp["gonka"].prefs) == \
+        "Qwen/Qwen3-235B-A22B-Instruct-2507"  # variante « thinking » écartée
+    # passerelles gratuites : jamais un modèle payant, même s'il est meilleur
+    rw = ["openai/gpt-oss-120b", "deepseek/deepseek-v4.1-flash:free", "z-ai/glm-5.3:free"]
+    assert pick(rw, sp["routeway"].prefs) == "deepseek/deepseek-v4.1-flash:free"
+    assert pick(["openai/gpt-oss-120b", "gpt-4o"], sp["requesty"].prefs) == ""
+    assert pick(["kilo-auto/free", "z-ai/glm-5.3:free"], sp["kilo"].prefs) == "kilo-auto/free"
+    assert pick(["meta-llama/Llama-3.3-70B-Instruct-Turbo", "prism-ml/Ternary-Bonsai-27B"], sp["together"].prefs) == \
+        "prism-ml/Ternary-Bonsai-27B"
+    assert pick(["google/gemma-4-31b-it-free", "liquid/lfm-3-1.7b-free"], sp["anyapi"].prefs) == "google/gemma-4-31b-it-free"
+
+
+def test_every_provider_has_settings_and_https():
+    s = get_settings()
+    for name, spec in cloud.SPECS.items():
+        assert spec.url.startswith("https://") and spec.label
+        assert hasattr(s, f"{name}_api_key") and hasattr(s, f"{name}_model")
+        assert name in s.llm_api_order.split(",")
+    assert len(set(s.llm_api_order.split(","))) == len(s.llm_api_order.split(","))
+
+
+def test_gateway_end_to_end(monkeypatch):
+    sent = _one(monkeypatch, "routeway",
+                resp(200, {"data": [{"id": "openai/gpt-oss-120b"}, {"id": "z-ai/glm-5.3:free"}]}),
+                lambda body: answer('{"score": 8}'))
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    _, url, body = sent[-1]
+    assert url == "https://api.routeway.ai/v1/chat/completions" and body["model"] == "z-ai/glm-5.3:free"
+    cloud.reset()

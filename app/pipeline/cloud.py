@@ -35,6 +35,20 @@ class Spec:
     fallback: str = ""  # modèle pris quand le fournisseur ne publie pas sa liste (/models absent ou vide)
 
 
+# Passerelles qui servent les modèles de plusieurs labos sous des noms à elles (« openai/gpt-oss-120b »,
+# « gpt-oss-120b:free », « deepseek-ai/DeepSeek-V4.1-Flash »…) : on y cherche les mêmes gros modèles ouverts,
+# du meilleur juge au plus petit, quel que soit le préfixe. free=True : seulement les modèles marqués gratuits
+# (:free, -free, /free), les autres sont payants sur ces passerelles.
+_FAMILIES = (r"gpt-oss-120b", r"deepseek-(chat-)?v[\d.]+(-flash)?", r"glm-[\d.]+(-flash)?", r"kimi-k2[\w.-]*",
+             r"qwen-?[\d.]+-235b[\w.-]*", r"llama-3\.3-70b[\w.-]*", r"gemma-?\d+-(31|27|26)b[\w.-]*",
+             r"mistral-(medium|small)[\w.-]*", r"gpt-oss-20b")
+
+
+def _gateway(free: bool = False, first: tuple[str, ...] = ()) -> tuple[str, ...]:
+    tail = r"(:free|-free)" if free else r"(:free)?"
+    return tuple(first) + tuple(rf"(?:[\w.~-]+/)*{f}{tail}" for f in _FAMILIES)
+
+
 # Préférences : le plus gros modèle généraliste gratuit d'abord (meilleur juge), puis des repli plus petits.
 SPECS = {
     "groq": Spec("groq", "https://api.groq.com/openai/v1",
@@ -67,6 +81,35 @@ SPECS = {
     # Cohere : clé d'essai gratuite, 1 000 questions/mois
     "cohere": Spec("cohere", "https://api.cohere.ai/compatibility/v1", (r"command-a-\d{2}-\d{4}",), "Cohere",
                    "command-a-03-2025"),
+    # --- Passerelles gratuites de github.com/KhairallahA/awesome-free-ai (déc. 2026) ---
+    # Vercel AI Gateway : 5 $ offerts chaque mois ; on reste sur les modèles ouverts bon marché
+    "vercel": Spec("vercel", "https://ai-gateway.vercel.sh/v1", _gateway(), "Vercel AI Gateway"),
+    # Munito : 2 à 4 M jetons/jour gratuits (numéro de téléphone vérifié)
+    "munito": Spec("munito", "https://api.munito.ai/inference/v1", _gateway(), "Munito"),
+    # Gonka Broker : 1 M jetons/mois sur tous les modèles
+    "gonka": Spec("gonka", "https://proxy.gonkabroker.com/v1", _gateway(), "Gonka"),
+    # Inferbase : 5 000 questions/mois
+    "inferbase": Spec("inferbase", "https://api.inferbase.ai/v1", _gateway(), "Inferbase"),
+    # FreeInference : gratuit (recherche, questions et réponses gardées)
+    "freeinference": Spec("freeinference", "https://freeinference.org/v1", _gateway(), "FreeInference"),
+    # Logfare : 2 500 questions/jour (questions gardées)
+    "logfare": Spec("logfare", "https://logfare.ai/v1", _gateway(), "Logfare"),
+    # Merkium : modèles actuels gratuits, 30 questions/min
+    "merkium": Spec("merkium", "https://chat.merkium.nl/api/v1", _gateway(), "Merkium"),
+    # LLM.kiwi : offre gratuite à 0 €
+    "llmkiwi": Spec("llmkiwi", "https://api.llm.kiwi/v1", _gateway(), "LLM.kiwi"),
+    # Zro (MoonMath) : DeepSeek V4.1 Flash gratuit chaque jour
+    "zro": Spec("zro", "https://zro.moonmath.ai/v1", _gateway(), "Zro"),
+    # Passerelles où seuls les modèles marqués gratuits le sont
+    "kilo": Spec("kilo", "https://ai-gateway.kilo.ai/api/v1", _gateway(True, (r"kilo-auto/free",)), "Kilo",
+                 "kilo-auto/free"),
+    "routeway": Spec("routeway", "https://api.routeway.ai/v1", _gateway(True), "Routeway"),  # 200/jour
+    "requesty": Spec("requesty", "https://router.requesty.ai/v1", _gateway(True), "Requesty"),  # 200/jour
+    "anyapi": Spec("anyapi", "https://api.anyapi.ai/v1", _gateway(True), "AnyAPI"),  # 100 000 jetons/jour
+    "bazaarlink": Spec("bazaarlink", "https://api.bazaarlink.ai/v1", _gateway(True), "BazaarLink"),  # 60 unités/jour
+    # Together : un seul modèle gratuit (Ternary Bonsai 27B), tous les autres sont payants
+    "together": Spec("together", "https://api.together.ai/v1", (r"(?:[\w.~-]+/)*[\w-]*bonsai[\w-]*27b[\w.-]*",),
+                     "Together"),
 }
 MODELS_TTL = 6 * 3600
 MAX_PAUSE = 6 * 3600
