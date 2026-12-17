@@ -211,7 +211,9 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
     base = _PART.sub("", clip.title or "")
     if not info.get("text", "").strip():
         return {**info, "polished": True}  # rien à relire
-    res = llm.polish(info.get("text", ""), base, info.get("hook", ""), guidance, recent)
+    # texte complet du clip (dedupe_text, 3 000 car.) : « text » est coupé à 400 caractères, l'IA relisait un
+    # début de clip et le notait bien plus bas (16/12 : 7,5 puis 4,7 pour le même clip)
+    res = llm.polish(info.get("dedupe_text") or info.get("text", ""), base, info.get("hook", ""), guidance, recent)
     if not res:
         return None
     note, title, question = res

@@ -1,0 +1,235 @@
+"""Calibrage des IA qui notent : nos meilleurs Shorts publiés valent 8, une IA qui ne les distingue pas des pires
+ne note plus les clips, la relecture lit tout le texte du clip."""
+import json
+import time
+from datetime import timedelta
+
+import httpx
+import pytest
+from sqlmodel import select
+
+from app import curate, db
+from app.config import get_settings
+from app.models import Clip, ClipInfo, Post, PostStat, Setting, Video, now
+from app.pipeline import calibrate, cloud, llm
+
+MODELS = {"https://api.groq.com/openai/v1": ["openai/gpt-oss-120b"],
+          "https://api.mistral.ai/v1": ["mistral-medium-latest"]}
+
+
+def resp(code, data):
+    return httpx.Response(code, json=data, request=httpx.Request("POST", "https://x"))
+
+
+def answer(score):
+    out = {"score": score, "title": "Titre", "hook": "Accroche", "question": "Et vous ?", "quote": "", "debut": 1, "fin": 2}
+    return resp(200, {"choices": [{"message": {"content": json.dumps(out)}, "finish_reason": "stop"}]})
+
+
+@pytest.fixture
+def shorts(tmp_path):
+    """6 Shorts GTA très vus (texte « TOPCLIP ») et 6 peu vus (« FLOPCLIP »), publiés il y a 5 jours."""
+    with db.session() as s:
+        v = Video(key=f"calib:{time.time()}", url="u", title="Live GTA 6 de test", status="done")
+        s.add(v)
+        s.commit()
+        s.refresh(v)
+        ids = []
+        for k in range(12):
+            top = k < 6
+            ass = tmp_path / f"c{k}_p1.ass"
+            word = "TOPCLIP" if top else "FLOPCLIP"
+            ass.write_text("[Events]\n" + "\n".join(
+                f"Dialogue: 0,0:00:{2 * i:02d}.00,0:00:{2 * i + 2:02d}.00,Default,,0,0,0,,{{\\b1}}{word} phrase {i} "
+                f"avec assez de mots pour juger" for i in range(6)), encoding="utf-8")
+            c = Clip(video_id=v.id, group=f"g{k}", start=0, end=65, title=f"Clip {k} (1/1)",
+                     path=str(ass.with_suffix(".mp4")))
+            s.add(c)
+            s.commit()
+            s.refresh(c)
+            s.add(ClipInfo(clip_id=c.id, data=json.dumps({"hook": "Regardez"})))
+            p = Post(clip_id=c.id, platform="youtube", status="published", published_at=now() - timedelta(days=5))
+            s.add(p)
+            s.commit()
+            s.refresh(p)
+            s.add(PostStat(post_id=p.id, fetched_at=now(), views=(5000 - k * 100) if top else (20 - k)))
+            ids.append(c.id)
+        s.commit()
+    yield ids
+    with db.session() as s:
+        for cid in ids:
+            for p in s.exec(select(Post).where(Post.clip_id == cid)).all():
+                for st in s.exec(select(PostStat).where(PostStat.post_id == p.id)).all():
+                    s.delete(st)
+                s.delete(p)
+            info = s.get(ClipInfo, cid)
+            if info:
+                s.delete(info)
+            s.delete(s.get(Clip, cid))
+        s.commit()
+
+
+@pytest.fixture
+def net(monkeypatch):
+    """Groq sépare bien nos meilleurs Shorts (4 contre 2), Mistral met 5 partout, Ollama met 6 partout."""
+    s = get_settings()
+    for name in cloud.SPECS:
+        monkeypatch.setattr(s, f"{name}_api_key", "")
+        monkeypatch.setattr(s, f"{name}_model", "")
+    monkeypatch.setattr(s, "groq_api_key", "gk")
+    monkeypatch.setattr(s, "mistral_api_key", "mk")
+    monkeypatch.setattr(s, "llm_api_order", "groq,mistral")
+    monkeypatch.setattr(s, "llm_api_url", "")
+    monkeypatch.setattr(s, "gpu_llm", False)
+    monkeypatch.setattr(s, "ollama_url", "http://ollama")
+    monkeypatch.setattr(s, "ollama_rate_model", s.ollama_model)
+    monkeypatch.setattr(s, "llm_calib", True)
+    monkeypatch.setattr(s, "llm_calib_n", 6)
+    monkeypatch.setattr(s, "llm_calib_retry_wait", 0)
+    monkeypatch.setattr(s, "llm_rubric_mix", 0)
+    monkeypatch.setattr(s, "polish", True)
+    monkeypatch.setattr(s, "learning", False)
+    cloud.reset()
+    calibrate.save({})
+    calls = []
+
+    def get(url, headers=None, timeout=None):
+        return resp(200, {"data": [{"id": m} for m in MODELS[url.removesuffix("/models")]]})
+
+    def post(url, json=None, headers=None, timeout=None):
+        text = json.get("prompt") or json["messages"][0]["content"]
+        if url.startswith("http://ollama"):
+            calls.append("ollama")
+            return resp(200, {"response": __import__("json").dumps({"score": 6, "title": "T", "question": "Q"})})
+        name = "groq" if "groq" in url else "mistral"
+        calls.append(name)
+        if name == "groq":
+            return answer(4 if "TOPCLIP" in text else 2)
+        return answer(5)
+
+    monkeypatch.setattr(cloud.httpx, "get", get)
+    monkeypatch.setattr(cloud.httpx, "post", post)
+    monkeypatch.setattr(llm.httpx, "post", post)
+    yield calls
+    cloud.reset()
+    calibrate.save({})
+
+
+def test_reference_picks_most_and_least_viewed(shorts, monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_calib_n", 6)
+    top, flop = calibrate.reference()
+    assert len(top) == 6 and len(flop) == 6
+    assert all("TOPCLIP" in it["lines"][0][1] for it in top)
+    assert all("FLOPCLIP" in it["lines"][0][1] for it in flop)
+    assert top[0]["views"] >= top[-1]["views"] > flop[0]["views"]
+    assert top[0]["title"] == "Clip 0" and top[0]["hook"] == "Regardez"
+    assert "{" not in top[0]["lines"][0][1]  # balises ASS retirées
+
+
+def test_calibration_end_to_end(shorts, net):
+    calls = net
+    res = calibrate.run(force=True)
+    data = calibrate.load()
+    g = data["groq|openai/gpt-oss-120b|rate"]
+    assert g["top"] == 4 and g["flop"] == 2 and g["shift"] == 4 and g["ok"]
+    assert data["groq|openai/gpt-oss-120b|polish"]["shift"] == 4
+    m = data["mistral|mistral-medium-latest|rate"]
+    assert m["gap"] == 0 and not m["ok"]  # ne distingue rien : ne notera plus
+    loc = data[f"ollama|{get_settings().ollama_model}|rate"]
+    assert loc["shift"] == 2 and not loc["ok"]
+    assert "groq|openai/gpt-oss-120b|rate" in res and "ne note plus" in res
+
+    # production : la note de Groq est ramenée sur notre échelle (4 brut sur un bon clip → 8)
+    calls.clear()
+    rated = llm.rate("[1] (0 s) TOPCLIP a\n[2] (3 s) b", "GTA 6", "ollama", cut={"a": 1, "b": 2, "lo": 61, "hi": 75})
+    assert rated[0] == 8.0 and calls == ["groq"]
+    assert llm.polish("TOPCLIP texte", "Titre")[0] == 8.0
+
+    # Groq en pause : Mistral (écarté) ne note pas, l'IA du serveur prend le relais avec son propre décalage
+    cloud._state("groq").pause_until = time.time() + 600
+    calls.clear()
+    rated = llm.rate("TOPCLIP texte", "GTA 6", "ollama")
+    assert calls == ["ollama"] and rated[0] == 8.0
+    # … mais Mistral répond toujours aux autres questions (titres, actus)
+    calls.clear()
+    assert json.loads(llm._ask_ollama("titre ?"))["score"] == 5 and calls == ["mistral"]
+
+    # déjà calibré et récent : rien à refaire
+    calls.clear()
+    assert calibrate.run() == "rien à recalibrer" and calls == []
+
+
+def test_adjust_and_switch(monkeypatch):
+    calibrate.save({"groq|m|rate": {"shift": 4.0, "ok": True, "at": time.time()},
+                    "bad|m|rate": {"shift": 1.0, "ok": False, "at": time.time()}})
+    try:
+        assert calibrate.adjust("groq|m", "rate", 4.2) == 8.2
+        assert calibrate.adjust("groq|m", "polish", 7.5) == 10.0  # relecture pas mesurée : décalage de la note, borné
+        assert calibrate.adjust("groq|m", "rate", 0) == 0  # pub : reste 0
+        assert calibrate.adjust("autre|m", "rate", 4.2) == 8.2  # pas encore calibrée : décalage médian des autres
+        assert calibrate.excluded("bad|m") and not calibrate.excluded("groq|m")
+        monkeypatch.setattr(get_settings(), "llm_calib", False)
+        assert calibrate.adjust("groq|m", "rate", 4.2) == 4.2 and not calibrate.excluded("bad|m")
+    finally:
+        calibrate.save({})
+
+
+def test_stale_after_a_week_or_new_model(monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_calib_days", 7)
+    data = {"groq|m1|rate": {"at": time.time() - 3 * 86400}, "groq|m1|polish": {"at": time.time() - 8 * 86400}}
+    assert calibrate.stale("groq|m1", data)  # la plus vieille compte
+    data["groq|m1|polish"]["at"] = time.time()
+    assert not calibrate.stale("groq|m1", data)
+    assert calibrate.stale("groq|m2", data)  # nouveau modèle
+
+
+def test_relecture_reads_full_clip_text(monkeypatch):
+    seen = {}
+
+    def fake(text, title, hook="", guidance="", recent=None):
+        seen["text"] = text
+        return (8.0, "Titre revu", "Et vous ?")
+    monkeypatch.setattr(llm, "polish", fake)
+    clip = Clip(video_id=1, group="g", start=0, end=65, title="Titre")
+    full = "début " + "x " * 600 + "la chute à la fin"
+    curate.polish(clip, {"text": full[:400], "dedupe_text": full, "hook": "h"}, [], "")
+    assert seen["text"].endswith("la chute à la fin")
+
+
+def test_setting_row_is_json():
+    calibrate.save({"a|b|rate": {"shift": 1.5, "ok": True, "at": 1}})
+    try:
+        with db.session() as s:
+            assert json.loads(s.get(Setting, calibrate.KEY).value)["a|b|rate"]["shift"] == 1.5
+    finally:
+        calibrate.save({})
+
+
+def test_blind_judges_skipped_per_kind_uncalibrated_take_median(net):
+    """Une IA calibrée pour noter mais pas pour relire ne relit pas ; une IA pas encore calibrée prend le décalage
+    médian des autres."""
+    calls = net
+    calibrate.save({"groq|openai/gpt-oss-120b|rate": {"shift": 4, "ok": True, "at": time.time()},
+                    "groq|openai/gpt-oss-120b|polish": {"shift": 4, "ok": False, "at": time.time()},
+                    "x|y|rate": {"shift": 2, "ok": True, "at": time.time()},
+                    "z|y|rate": {"shift": 9, "ok": False, "at": time.time()}})  # écartée : ne compte pas
+    assert calibrate.usable("groq|openai/gpt-oss-120b", "rate")
+    assert not calibrate.usable("groq|openai/gpt-oss-120b", "polish")
+    assert calibrate.usable("mistral|mistral-medium-latest", "polish")  # pas encore calibrée
+    assert calibrate.default_shift("rate") == 3 and calibrate.default_shift("polish") == 3
+    rated = llm.rate("TOPCLIP texte", "GTA 6", "ollama")
+    assert rated[0] == 8.0 and calls == ["groq"]
+    calls.clear()
+    note = llm.polish("TOPCLIP texte", "Titre")[0]
+    assert calls == ["mistral"] and note == 8.0  # Groq sauté pour la relecture ; Mistral 5 brut + 3 (médiane)
+    calibrate.save({})
+    assert calibrate.adjust("mistral|m", "rate", 5) == 5  # rien de calibré : notes brutes
+
+
+def test_paused_judge_postponed_quickly(shorts, net, monkeypatch):
+    monkeypatch.setattr(get_settings(), "llm_calib_max_wait", 180)
+    top, flop = calibrate.reference()
+    cloud._state("groq").pause_until = time.time() + 600  # quota épuisé
+    t = time.time()
+    assert calibrate.measure("groq", top, flop) == {}
+    assert time.time() - t < 2

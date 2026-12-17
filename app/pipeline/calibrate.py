@@ -1,0 +1,294 @@
+"""Calibrage des IA qui notent les clips : « 8/10 » veut dire « aussi bon que nos meilleurs Shorts ».
+
+Chaque IA a sa propre échelle. Le 16/12, nos 12 Shorts GTA les plus vus (1 000 à 28 500 vues) recevaient environ
+4/10 de toutes les IA, et seules 2 notes sur 59 atteignaient 8 : le minimum de publication (PUBLISH_MIN_LLM=8)
+était inatteignable, et un même clip passait de 7,5 à 4,7 selon l'IA qui le relisait.
+
+Le calibrage fait noter à chaque IA (avec les vraies consignes de notation et de relecture) nos meilleurs et nos
+pires Shorts déjà publiés, puis décale ses notes pour que la médiane de nos meilleurs tombe à LLM_CALIB_TARGET
+(8). Une IA qui ne sépare pas les deux groupes (écart des médianes < LLM_CALIB_MIN_GAP) ne note plus les clips :
+elle sert encore aux titres et aux actus. Une IA pas encore calibrée (quota épuisé pendant la mesure) prend le
+décalage médian des autres. Refait chaque semaine (LLM_CALIB_DAYS) et dès qu'une IA change de modèle.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import statistics
+import threading
+import time
+from pathlib import Path
+
+from ..config import get_settings
+
+log = logging.getLogger(__name__)
+
+KEY = "judge_calibration"
+KINDS = ("rate", "polish")
+_cache: dict = {"at": 0.0, "data": {}}
+_lock = threading.Lock()
+
+
+def load() -> dict:
+    """Calibrages enregistrés {"<ia>|<modèle>|<rate|polish>": {...}} (relus au plus toutes les 60 s)."""
+    with _lock:
+        if time.time() - _cache["at"] < 60:
+            return _cache["data"]
+    data: dict = {}
+    try:
+        from .. import db
+        from ..models import Setting
+        with db.session() as s:
+            row = s.get(Setting, KEY)
+        data = json.loads(row.value) if row and row.value else {}
+    except Exception as e:  # noqa: BLE001
+        log.warning("Calibrage des IA illisible : %s", e)
+    with _lock:
+        _cache.update(at=time.time(), data=data)
+    return data
+
+
+def save(data: dict) -> None:
+    from .. import db
+    from ..models import Setting, now
+    with db.session() as s:
+        row = s.get(Setting, KEY) or Setting(key=KEY)
+        row.value, row.updated_at = json.dumps(data, ensure_ascii=False, sort_keys=True), now()
+        s.add(row)
+        s.commit()
+    with _lock:
+        _cache.update(at=time.time(), data=data)
+
+
+def _entry(who: str, kind: str) -> dict | None:
+    data = load()
+    return data.get(f"{who}|{kind}") or (data.get(f"{who}|rate") if kind != "rate" else None)
+
+
+def default_shift(kind: str) -> float | None:
+    """Décalage d'une IA pas encore calibrée : la médiane de ceux des IA calibrées (toutes notaient ~4/10 nos
+    meilleurs Shorts le 16/12), None s'il n'y en a aucun."""
+    data = load()
+    shifts = [float(v["shift"]) for k, v in data.items() if k.endswith(f"|{kind}") and v.get("ok", True)]
+    if not shifts and kind != "rate":
+        return default_shift("rate")
+    return statistics.median(shifts) if shifts else None
+
+
+def adjust(who: str, kind: str, raw: float) -> float:
+    """Note brute d'une IA → note sur notre échelle. Pas encore calibrée : décalage médian des autres IA.
+    Inchangée si aucune IA n'est calibrée, ou si c'est 0 (pub)."""
+    if not who or raw <= 0 or not get_settings().llm_calib:
+        return raw
+    c = _entry(who, kind)
+    shift = float(c["shift"]) if c else default_shift(kind)
+    if shift is None:
+        return raw
+    return round(min(10.0, max(1.0, raw + shift)), 1)
+
+
+def usable(who: str, kind: str = "rate") -> bool:
+    """Cette IA en ligne peut-elle noter (kind="rate") ou relire ("polish") les clips ? Non seulement si son
+    calibrage montre qu'elle ne distingue pas nos bons Shorts des mauvais."""
+    if not get_settings().llm_calib:
+        return True
+    c = load().get(f"{who}|{kind}")
+    return bool(c.get("ok", True)) if c else True
+
+
+def excluded(who: str, kind: str = "rate") -> bool:
+    return not usable(who, kind)
+
+
+# ---------- Jeu de référence : nos Shorts GTA publiés, les plus vus et les moins vus ----------
+
+def _ass_lines(path: Path) -> list[tuple[float, str]]:
+    """Sous-titres d'un clip : [(début en s, texte)] dans l'ordre."""
+    out = []
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line.split(",", 9)
+        if len(parts) < 10:
+            continue
+        h, m, sec = parts[1].strip().split(":")
+        text = re.sub(r"\{[^}]*\}", "", parts[9]).replace("\\N", " ").strip()
+        if text:
+            out.append((int(h) * 3600 + int(m) * 60 + float(sec), text))
+    out.sort()
+    # les sous-titres « karaoké » répètent la même phrase mot à mot : on garde chaque texte une fois
+    seen, uniq = set(), []
+    for t, text in out:
+        if text not in seen:
+            seen.add(text)
+            uniq.append((t, text))
+    return uniq
+
+
+def reference(n: int | None = None, min_age_days: float = 2) -> tuple[list[dict], list[dict]]:
+    """(meilleurs, pires) : n Shorts GTA YouTube publiés depuis au moins min_age_days, avec leurs sous-titres."""
+    from sqlalchemy import text as sql
+    from .. import db
+    n = n or get_settings().llm_calib_n
+    q = sql("""select p.clip_id as cid, max(s.views) as views
+               from post p join poststat s on s.post_id = p.id
+               where p.platform = 'youtube' and p.status = 'published'
+                 and p.published_at <= datetime('now', :age)
+               group by p.clip_id""")
+    items = []
+    with db.session() as s:
+        rows = s.execute(q, {"age": f"-{min_age_days} days"}).all()
+        for cid, views in rows:
+            clip = s.execute(sql("select c.path, c.title, v.title from clip c join video v on v.id = c.video_id "
+                                              "where c.id = :id"), {"id": cid}).first()
+            if not clip or not clip[0]:
+                continue
+            path, title, vtitle = clip
+            if not re.search(r"gta", vtitle or "", re.I):
+                continue
+            ass = Path(path).with_suffix(".ass")
+            if not ass.exists():
+                continue
+            lines = _ass_lines(ass)
+            if sum(len(t.split()) for _, t in lines) < 30:
+                continue
+            info = s.execute(sql("select data from clipinfo where clip_id = :id"), {"id": cid}).first()
+            hook = (json.loads(info[0]).get("hook", "") if info and info[0] else "")
+            items.append({"clip": cid, "views": int(views or 0), "title": re.sub(r"\s*\(\d+/\d+\)$", "", title or ""),
+                          "video_title": vtitle or "", "lines": lines, "hook": hook})
+    items.sort(key=lambda x: -x["views"])
+    if len(items) < 2 * n:
+        n = len(items) // 2
+    return items[:n], (items[-n:] if n else [])
+
+
+# ---------- Mesure ----------
+
+def judges() -> list[str]:
+    """IA à calibrer, désignées comme dans llm.forced() : fournisseurs en ligne configurés, puis l'IA locale."""
+    from . import cloud
+    out = [p.name for p in cloud.providers()]
+    s = get_settings()
+    if s.llm_calib_local and s.ollama_url:
+        out.append("local")
+    return out
+
+
+def _note(item: dict, kind: str, guidance: str) -> tuple[float, str] | None:
+    """(note brute, IA qui a répondu) pour un Short de référence, avec la même consigne qu'en production."""
+    from . import llm
+    s = get_settings()
+    if kind == "rate":
+        t0 = item["lines"][0][0]
+        ask = "\n".join(f"[{k + 1}] ({t - t0:.0f} s) {text}" for k, (t, text) in enumerate(item["lines"]))
+        from .. import learning
+        cut = {"a": 1, "b": len(item["lines"]), "lo": round(s.clip_min), "hi": round(learning.max_len())}
+        out = llm.rate(ask, item["video_title"], "ollama", guidance, cut=cut, calibrated=False)
+    else:
+        text = " ".join(t for _, t in item["lines"])
+        out = llm.polish(text, item["title"], item["hook"], guidance, calibrated=False)
+    who = llm.last_judge()
+    return (float(out[0]), who) if out and out[0] > 0 and who else None
+
+
+def measure(judge: str, top: list[dict], flop: list[dict], stop=None) -> dict[str, dict]:
+    """Notes de l'IA `judge` sur les deux groupes, pour chaque consigne : {"<ia>|<modèle>|<kind>": stats}."""
+    from .. import learning
+    from . import llm
+    s = get_settings()
+    guidance = learning.guidance(learning.current())
+    from . import cloud
+    wait = stop.wait if stop is not None else time.sleep
+    deadline = time.time() + (s.llm_calib_budget_local if judge == "local" else s.llm_calib_budget)
+    got: dict[tuple[str, str], dict[str, list[float]]] = {}
+    for kind in KINDS:
+        for group, items in (("top", top), ("flop", flop)):
+            for item in items:
+                if stop is not None and stop.is_set():
+                    return {}
+                res = None
+                for _ in range(s.llm_calib_tries):
+                    paused = cloud._state(judge).pause_until - time.time() if judge != "local" else 0
+                    if paused > s.llm_calib_max_wait or time.time() > deadline:
+                        # quota épuisé, IA surchargée ou trop lente : on réessaiera au prochain passage (1 h)
+                        log.info("Calibrage de %s reporté (%s)", judge,
+                                 f"IA en pause {paused / 60:.0f} min" if paused > 0 else "trop lent")
+                        return {}
+                    if paused > 0:
+                        wait(paused + 1)
+                    with llm.forced(judge):
+                        try:
+                            res = _note(item, kind, guidance)
+                        except Exception as e:  # noqa: BLE001
+                            log.info("Calibrage %s : %s", judge, e)
+                    if res:
+                        break
+                    if not (judge != "local" and cloud._state(judge).pause_until > time.time()):
+                        wait(s.llm_calib_retry_wait)
+                if res:
+                    got.setdefault((res[1], kind), {"top": [], "flop": []})[group].append(res[0])
+    out = {}
+    for (who, kind), g in got.items():
+        if min(len(g["top"]), len(g["flop"])) < max(3, len(top) // 2):
+            log.info("Calibrage %s (%s) : trop peu de réponses (%d / %d)", who, kind, len(g["top"]), len(g["flop"]))
+            continue
+        mt, mf = statistics.median(g["top"]), statistics.median(g["flop"])
+        out[f"{who}|{kind}"] = {"shift": round(s.llm_calib_target - mt, 2), "top": round(mt, 2), "flop": round(mf, 2),
+                                "gap": round(mt - mf, 2), "ok": mt - mf >= s.llm_calib_min_gap,
+                                "n": [len(g["top"]), len(g["flop"])], "at": time.time()}
+    return out
+
+
+def stale(who_prefix: str, data: dict) -> bool:
+    """Pas de calibrage pour cette IA (ou ce modèle), ou plus vieux que LLM_CALIB_DAYS."""
+    days = get_settings().llm_calib_days
+    found = [v for k, v in data.items() if k.startswith(who_prefix + "|")]
+    return not found or min(v.get("at", 0) for v in found) < time.time() - days * 86400
+
+
+def current_model(judge: str) -> str:
+    """Préfixe « ia|modèle » qu'aura l'IA `judge` (pour savoir si elle est déjà calibrée)."""
+    from . import cloud, llm
+    if judge == "local":
+        return f"ollama|{llm.rate_model() or get_settings().ollama_model}"
+    p = next((p for p in cloud.providers() if p.name == judge), None)
+    if p is None:
+        return ""
+    try:
+        return f"{p.name}|{cloud._model(p, 20)}"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def run(stop=None, force: bool = False) -> str:
+    """Calibre les IA pas encore calibrées (ou depuis trop longtemps). Renvoie un résumé."""
+    s = get_settings()
+    if not s.llm_calib:
+        return "calibrage désactivé"
+    top, flop = reference()
+    if len(top) < 6:
+        return f"pas assez de Shorts publiés avec sous-titres ({len(top) + len(flop)})"
+    data = dict(load())
+    lines = []
+    for judge in judges():
+        prefix = current_model(judge)
+        if not prefix or (not force and not stale(prefix, data)):
+            continue
+        log.info("Calibrage de l'IA %s : %d meilleurs Shorts (%d à %d vues) contre %d pires (%d à %d vues)",
+                 prefix, len(top), top[-1]["views"], top[0]["views"], len(flop), flop[-1]["views"], flop[0]["views"])
+        res = measure(judge, top, flop, stop)
+        if not res:
+            continue
+        data.update(res)
+        save(data)
+        for k, v in sorted(res.items()):
+            use = "note les clips" if v["ok"] else "ne note plus les clips (ne distingue pas les bons des mauvais)"
+            lines.append(f"{k} : meilleurs {v['top']:g} / pires {v['flop']:g} → {v['shift']:+g} ; {use}")
+            log.info("Calibrage %s", lines[-1])
+    return "\n".join(lines) or "rien à recalibrer"
+
+
+def summary() -> list[dict]:
+    """Calibrages en cours, pour le diagnostic et le tableau de bord."""
+    return [{"key": k, **v} for k, v in sorted(load().items())]
