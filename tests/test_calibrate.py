@@ -167,7 +167,7 @@ def test_adjust_and_switch(monkeypatch):
         assert calibrate.adjust("groq|m", "rate", 4.2) == 8.2
         assert calibrate.adjust("groq|m", "polish", 7.5) == 10.0  # relecture pas mesurée : décalage de la note, borné
         assert calibrate.adjust("groq|m", "rate", 0) == 0  # pub : reste 0
-        assert calibrate.adjust("autre|m", "rate", 4.2) == 8.2  # pas encore calibrée : décalage médian des autres
+        assert calibrate.adjust("autre|m", "rate", 4.2) == 6.7  # pas encore calibrée : médiane des autres (4 et 1)
         assert calibrate.excluded("bad|m") and not calibrate.excluded("groq|m")
         monkeypatch.setattr(get_settings(), "llm_calib", False)
         assert calibrate.adjust("groq|m", "rate", 4.2) == 4.2 and not calibrate.excluded("bad|m")
@@ -213,11 +213,12 @@ def test_blind_judges_skipped_per_kind_uncalibrated_take_median(net):
     calibrate.save({"groq|openai/gpt-oss-120b|rate": {"shift": 4, "ok": True, "at": time.time()},
                     "groq|openai/gpt-oss-120b|polish": {"shift": 4, "ok": False, "at": time.time()},
                     "x|y|rate": {"shift": 2, "ok": True, "at": time.time()},
-                    "z|y|rate": {"shift": 9, "ok": False, "at": time.time()}})  # écartée : ne compte pas
+                    "x|y|polish": {"shift": 2, "ok": True, "at": time.time()},
+                    "z|y|rate": {"shift": 9, "ok": False, "at": time.time()}})  # écartée, mais compte dans la médiane
     assert calibrate.usable("groq|openai/gpt-oss-120b", "rate")
     assert not calibrate.usable("groq|openai/gpt-oss-120b", "polish")
     assert calibrate.usable("mistral|mistral-medium-latest", "polish")  # pas encore calibrée
-    assert calibrate.default_shift("rate") == 3 and calibrate.default_shift("polish") == 3
+    assert calibrate.default_shift("rate") == 4 and calibrate.default_shift("polish") == 3
     rated = llm.rate("TOPCLIP texte", "GTA 6", "ollama")
     assert rated[0] == 8.0 and calls == ["groq"]
     calls.clear()
@@ -225,6 +226,26 @@ def test_blind_judges_skipped_per_kind_uncalibrated_take_median(net):
     assert calls == ["mistral"] and note == 8.0  # Groq sauté pour la relecture ; Mistral 5 brut + 3 (médiane)
     calibrate.save({})
     assert calibrate.adjust("mistral|m", "rate", 5) == 5  # rien de calibré : notes brutes
+
+
+def test_when_no_judge_tells_good_from_bad_all_still_judge():
+    """18/12 : aucune IA ne distinguait nos bons Shorts des mauvais pour la note. Toutes continuent de noter, chacune
+    sur notre échelle ; le décalage de l'IA du serveur (bien plus généreuse) ne sert pas aux IA en ligne."""
+    t = time.time()
+    calibrate.save({"cerebras|g|rate": {"shift": 3.65, "ok": False, "at": t},
+                    "munito|d|rate": {"shift": 2.55, "ok": False, "at": t},
+                    "ollama|gemma|rate": {"shift": 2.7, "ok": False, "at": t},
+                    "ollama|gemma|polish": {"shift": 0.7, "ok": True, "at": t},
+                    "cerebras|g|polish": {"shift": 4.35, "ok": False, "at": t},
+                    "munito|d|polish": {"shift": 3.35, "ok": False, "at": t}})
+    try:
+        assert calibrate.usable("cerebras|g", "rate") and calibrate.usable("munito|d", "rate")
+        assert not calibrate.usable("cerebras|g", "polish")  # l'IA du serveur relit bien : elle seule relit
+        assert calibrate.adjust("cerebras|g", "rate", 4.4) == 8.1
+        assert calibrate.default_shift("polish") == pytest.approx(3.85)  # sans le +0,7 de l'IA du serveur
+        assert calibrate.adjust("gonka|x", "polish", 4.2) == 8.1
+    finally:
+        calibrate.save({})
 
 
 def test_paused_judge_postponed_quickly(shorts, net, monkeypatch):
