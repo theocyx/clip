@@ -67,10 +67,13 @@ def _entry(who: str, kind: str) -> dict | None:
 
 
 def default_shift(kind: str) -> float | None:
-    """Décalage d'une IA pas encore calibrée : la médiane de ceux des IA calibrées (toutes notaient ~4/10 nos
-    meilleurs Shorts le 16/12), None s'il n'y en a aucun."""
+    """Décalage d'une IA en ligne pas encore calibrée : la médiane de ceux des IA en ligne déjà mesurées (qu'elles
+    distinguent ou non nos bons Shorts), None s'il n'y en a aucune. L'IA du serveur n'entre pas dans la médiane :
+    elle note bien plus haut (18/12 : relecture 7,3 contre 3,7 à 4,7 pour les IA en ligne), son décalage de +0,7
+    appliqué aux IA en ligne recalait tout (95 clips le 18/12, « 7,9 puis 4,2 »)."""
     data = load()
-    shifts = [float(v["shift"]) for k, v in data.items() if k.endswith(f"|{kind}") and v.get("ok", True)]
+    shifts = [float(v["shift"]) for k, v in data.items()
+              if k.endswith(f"|{kind}") and not k.startswith(("ollama|", "tower|"))]
     if not shifts and kind != "rate":
         return default_shift("rate")
     return statistics.median(shifts) if shifts else None
@@ -89,12 +92,17 @@ def adjust(who: str, kind: str, raw: float) -> float:
 
 
 def usable(who: str, kind: str = "rate") -> bool:
-    """Cette IA en ligne peut-elle noter (kind="rate") ou relire ("polish") les clips ? Non seulement si son
-    calibrage montre qu'elle ne distingue pas nos bons Shorts des mauvais."""
+    """Cette IA en ligne peut-elle noter (kind="rate") ou relire ("polish") les clips ? Non si son calibrage montre
+    qu'elle ne distingue pas nos bons Shorts des mauvais ET qu'une autre IA les distingue. Si aucune ne les
+    distingue (18/12 : aucune pour la note), toutes notent, chacune sur notre échelle : sinon tout retombait sur
+    l'IA du serveur, bien plus lente."""
     if not get_settings().llm_calib:
         return True
-    c = load().get(f"{who}|{kind}")
-    return bool(c.get("ok", True)) if c else True
+    data = load()
+    c = data.get(f"{who}|{kind}")
+    if not c or c.get("ok", True):
+        return True
+    return not any(v.get("ok", True) for k, v in data.items() if k.endswith(f"|{kind}"))
 
 
 def excluded(who: str, kind: str = "rate") -> bool:
