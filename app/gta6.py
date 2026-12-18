@@ -196,8 +196,12 @@ def live_priority(video, src) -> tuple:
 
 
 def process_priority(video, src) -> tuple:
-    """Ordre de traitement : GTA 6 d'abord, streamers qui marchent, gros streamers, puis le plus récent."""
-    return (not is_gta6(video.title), -_tier(src), rank(src), -(video.id or 0))
+    """Ordre de traitement : GTA 6 d'abord, streamers qui marchent, gros streamers, puis le plus récent.
+    Poids continu du streamer (growth.source_factor, ×0,6 à ×1,6 selon les vues réelles de ses Shorts) plutôt que
+    3 paliers : le 18/12, 80 morceaux par jour étaient abandonnés faute de temps, autant perdre les moins bons."""
+    from . import growth
+    return (not is_gta6(video.title), -_tier(src), -round(growth.source_factor(getattr(src, "id", None)), 2),
+            rank(src), -(video.id or 0))
 
 
 def base_key(key: str) -> str:

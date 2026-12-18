@@ -200,10 +200,21 @@ def configured() -> bool:
     return bool(providers())
 
 
-def ready() -> bool:
-    """Au moins un fournisseur configuré n'est pas en pause."""
+def ready(judge: str | None = None) -> bool:
+    """Au moins un fournisseur configuré n'est pas en pause. judge ("rate"/"polish") : et le calibrage le laisse
+    noter (son modèle déjà connu ; pas de requête /models ici)."""
+    from . import calibrate
     now = time.time()
-    return any(_state(p.name).pause_until <= now for p in providers())
+    for p in providers():
+        st = _state(p.name)
+        if st.pause_until > now:
+            continue
+        if judge:
+            model = p.model or st.model
+            if model and not calibrate.usable(f"{p.name}|{model}", judge):
+                continue  # modèle pas encore connu (aucune question posée) : rien ne dit qu'il est écarté
+        return True
+    return False
 
 
 def _pause(p: Provider, seconds: float, why: str) -> None:

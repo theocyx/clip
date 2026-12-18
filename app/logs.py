@@ -30,3 +30,7 @@ def setup(role: str) -> None:
     root.addHandler(h)
     if root.level > logging.INFO or root.level == logging.NOTSET:
         root.setLevel(logging.INFO)
+    # httpx logue chaque URL appelée en INFO : le jeton du webhook Discord se retrouvait en clair dans
+    # data/logs/worker.log (18/12). Seuls ses avertissements restent.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)

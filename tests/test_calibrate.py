@@ -48,7 +48,9 @@ def shorts(tmp_path):
             s.commit()
             s.refresh(c)
             s.add(ClipInfo(clip_id=c.id, data=json.dumps({"hook": "Regardez"})))
-            p = Post(clip_id=c.id, platform="youtube", status="published", published_at=now() - timedelta(days=5))
+            # une publication par heure : pas de rafale (les Shorts d'une rafale sont exclus de la référence)
+            p = Post(clip_id=c.id, platform="youtube", status="published",
+                     published_at=now() - timedelta(days=5, hours=k))
             s.add(p)
             s.commit()
             s.refresh(p)
@@ -177,7 +179,9 @@ def test_adjust_and_switch(monkeypatch):
 
 def test_stale_after_a_week_or_new_model(monkeypatch):
     monkeypatch.setattr(get_settings(), "llm_calib_days", 7)
-    data = {"groq|m1|rate": {"at": time.time() - 3 * 86400}, "groq|m1|polish": {"at": time.time() - 8 * 86400}}
+    ref = calibrate.REF_VERSION
+    data = {"groq|m1|rate": {"at": time.time() - 3 * 86400, "ref": ref},
+            "groq|m1|polish": {"at": time.time() - 8 * 86400, "ref": ref}}
     assert calibrate.stale("groq|m1", data)  # la plus vieille compte
     data["groq|m1|polish"]["at"] = time.time()
     assert not calibrate.stale("groq|m1", data)
@@ -282,3 +286,116 @@ def test_interrupted_calibration_resumes(shorts, net, monkeypatch):
     assert res["groq|openai/gpt-oss-120b|rate"]["shift"] == 4 and res["groq|openai/gpt-oss-120b|rate"]["n"] == [6, 6]
     assert n["groq"] == 24 + 1  # 24 notes en tout (2 consignes × 12 Shorts) + la question refusée, rien de refait
     assert calibrate._load_partial() == {}  # mesure finie : brouillon effacé
+
+
+def test_blind_judge_kept_when_no_better_one():
+    """18/12 : Cerebras seule mesurée, « aveugle » : écartée, la notation retombait sur le petit modèle local non
+    calibré. Une IA aveugle n'est écartée que si une autre IA distingue nos bons Shorts des mauvais."""
+    t = time.time()
+    try:
+        calibrate.save({"cerebras|gpt-oss-120b|rate": {"shift": 3.65, "ok": False, "gap": 0.05, "at": t}})
+        assert calibrate.usable("cerebras|gpt-oss-120b", "rate")
+        calibrate.save({"cerebras|gpt-oss-120b|rate": {"shift": 3.65, "ok": False, "gap": 0.05, "at": t},
+                        "gemini|g|rate": {"shift": 2, "ok": False, "gap": 0.3, "at": t}})
+        # aucune ne distingue nos Shorts (#119) : toutes notent, chacune sur notre échelle
+        assert calibrate.usable("cerebras|gpt-oss-120b", "rate") and calibrate.usable("gemini|g", "rate")
+        calibrate.save({"cerebras|gpt-oss-120b|rate": {"shift": 3.65, "ok": False, "gap": 0.05, "at": t},
+                        "groq|m|rate": {"shift": 4, "ok": True, "gap": 1.2, "at": t}})
+        assert not calibrate.usable("cerebras|gpt-oss-120b", "rate") and calibrate.usable("groq|m", "rate")
+    finally:
+        calibrate.save({})
+
+
+def test_calibrated_scale_and_reference_version(monkeypatch):
+    t = time.time()
+    try:
+        calibrate.save({"groq|m|rate": {"shift": 4, "ok": True, "at": t, "ref": calibrate.REF_VERSION}})
+        assert calibrate.calibrated("groq|m", "rate")
+        assert calibrate.calibrated("ollama|gemma", "rate")  # décalage médian des IA calibrées
+        assert calibrate.calibrated("ollama|gemma", "polish")  # repli sur les décalages de notation
+        calibrate.save({"ollama|qwen|rate": {"shift": 0.7, "ok": True, "at": t}})
+        assert not calibrate.calibrated("ollama|gemma", "polish")  # seule l'IA du serveur mesurée : hors échelle
+        calibrate.save({"cerebras|x|rate": {"shift": 3, "ok": False, "at": t}})
+        assert calibrate.calibrated("", "rate")  # IA inconnue : notes brutes, comme avant
+        # calibrage fait avec l'ancien jeu de référence : refait au déploiement
+        assert calibrate.stale("cerebras|x", calibrate.load())
+        assert not calibrate.stale("groq|m", {"groq|m|rate": {"at": t, "ref": calibrate.REF_VERSION}})
+    finally:
+        calibrate.save({})
+
+
+def test_uncalibrated_polish_does_not_sink_clip(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "polish_average", True)
+    monkeypatch.setattr(s, "polish", True)
+    info = {"llm": 8.3, "polish_score": 5.1, "polished": True}
+    assert curate.note_reason(info, 8)  # relecture sur l'échelle : moyenne 6,7 → recalé
+    info["polish_cal"] = False
+    assert curate.note_reason(info, 8) == "" and curate.final_note(info) == 8.3
+    assert curate.note_reason({**info, "llm": 7.4}, 8)  # la 1re note décide toujours
+
+
+def test_reference_excludes_bursts_and_ranks_by_period(tmp_path, monkeypatch):
+    """Vues relatives à la période : un Short récent à 300 vues (médiane 150) passe devant un vieux à 700 vues
+    (médiane 1 000) ; un Short publié 5 min après le précédent (rafale) est écarté."""
+    monkeypatch.setattr(get_settings(), "learn_since", "")
+    monkeypatch.setattr(get_settings(), "burst_minutes", 20)
+    ids = []
+    with db.session() as s:
+        v = Video(key=f"calib2:{time.time()}", url="u", title="Live GTA 6", status="done")
+        s.add(v)
+        s.commit()
+        s.refresh(v)
+        plan = [(20, 0, 1000), (20, 3, 1200), (20, 6, 700), (20, 9, 900),  # vieux : médiane ~950
+                (5, 0, 300), (5, 3, 150), (5, 6, 120), (5, 9, 150), (5, 9.08, 50)]  # récents, dernier en rafale
+        for k, (days, hours, views) in enumerate(plan):
+            ass = tmp_path / f"r{k}.ass"
+            ass.write_text("[Events]\n" + "\n".join(
+                f"Dialogue: 0,0:00:{2 * i:02d}.00,0:00:{2 * i + 2:02d}.00,Default,,0,0,0,,SHORT{k} phrase {i} avec "
+                f"assez de mots pour juger" for i in range(6)), encoding="utf-8")
+            c = Clip(video_id=v.id, group=f"r{k}", start=0, end=40, title=f"R{k}", path=str(ass.with_suffix(".mp4")))
+            s.add(c)
+            s.commit()
+            s.refresh(c)
+            p = Post(clip_id=c.id, platform="youtube", status="published",
+                     published_at=now() - timedelta(days=days, hours=-hours))
+            s.add(p)
+            s.commit()
+            s.refresh(p)
+            s.add(PostStat(post_id=p.id, fetched_at=now(), views=views))
+            ids.append(c.id)
+        s.commit()
+    try:
+        top, flop = calibrate.reference(n=4)
+        allc = [it["clip"] for it in top + flop]
+        assert ids[8] not in allc  # rafale écartée
+        assert top[0]["clip"] == ids[4]  # 300 vues récentes > 1 200 vues anciennes, en relatif
+        assert ids[2] in [it["clip"] for it in flop]  # 700 vues quand la médiane faisait ~950
+    finally:
+        with db.session() as s:
+            for cid in ids:
+                for p in s.exec(select(Post).where(Post.clip_id == cid)).all():
+                    for st in s.exec(select(PostStat).where(PostStat.post_id == p.id)).all():
+                        s.delete(st)
+                    s.delete(p)
+                s.delete(s.get(Clip, cid))
+            s.commit()
+
+
+def test_pool_factor_counts_only_judges_allowed_to_rate(net, monkeypatch):
+    """6 candidats par clip seulement si une IA en ligne a le droit de noter ; sinon l'IA locale (lente) note 3."""
+    from app.pipeline import process
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_pool_factor", 3)
+    monkeypatch.setattr(s, "llm_pool_factor_api", 6)
+    cloud._state("groq").model = "openai/gpt-oss-120b"
+    cloud._state("mistral").model = "mistral-medium-latest"
+    t = time.time()
+    try:
+        assert process.pool_factor(s) == 6
+        calibrate.save({"groq|openai/gpt-oss-120b|rate": {"shift": 4, "ok": True, "gap": 2, "at": t},
+                        "mistral|mistral-medium-latest|rate": {"shift": 3, "ok": False, "gap": 0, "at": t}})
+        cloud._state("groq").pause_until = t + 600  # la seule IA qui sait noter est en pause
+        assert process.pool_factor(s) == 3
+    finally:
+        calibrate.save({})

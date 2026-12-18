@@ -154,9 +154,9 @@ def _ollama_ok() -> bool:
         return False
 
 
-def api_ready() -> bool:
-    """Une IA en ligne gratuite (app/pipeline/cloud.py) est configurée et pas en pause."""
-    return cloud.ready()
+def api_ready(judge: str | None = None) -> bool:
+    """Une IA en ligne gratuite (app/pipeline/cloud.py) est configurée et pas en pause (et peut noter, si judge)."""
+    return cloud.ready(judge)
 
 
 def provider() -> str:

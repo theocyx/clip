@@ -31,7 +31,7 @@ def is_reserve(post: Post) -> bool:
     return post.status == "pending" and (post.error or "").startswith(RESERVE)
 
 
-RESCUE_KEY = "reserve_rescue_v1"
+RESCUE_KEY = "reserve_rescue_v2"  # v2 (18/12) : relectures hors échelle, les 2 plateformes
 RESCUABLE = ("Retiré : Note de l'IA trop basse", "Retiré : Pas dans les", "Retiré : Recalé à la relecture")
 
 
@@ -47,13 +47,19 @@ def rescue_once() -> int:
     n = 0
     with db.session() as s:
         rows = s.exec(select(Post, Clip).join(Clip, Clip.id == Post.clip_id).where(
-            Post.platform == "youtube", Post.status == "cancelled", Clip.status == "ready",
-            Clip.created_at >= since)).all()
+            Post.status == "cancelled", Clip.status == "ready", Clip.created_at >= since)).all()
         for post, clip in rows:
             if (post.error or "").startswith(RESCUABLE) and clip.path and Path(clip.path).is_file():
                 post.status, post.error = "pending", ""
                 s.add(post)
                 n += 1
+                info = s.get(ClipInfo, clip.id)
+                data = json.loads(info.data) if info and info.data else None
+                if data is not None and data.get("polished") and "polish_cal" not in data:
+                    # relue avant le 18/12 par une IA jamais calibrée : relecture hors échelle, ignorée
+                    data["polish_cal"] = False
+                    info.data = json.dumps(data, ensure_ascii=False)
+                    s.add(info)
         s.commit()
     platforms._put(RESCUE_KEY, now().isoformat(timespec="minutes"))
     if n:
@@ -120,9 +126,18 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
     return ""
 
 
+def second_note(info: dict) -> float | None:
+    """Note de relecture, seulement si elle est sur notre échelle (IA calibrée pour relire). Une relecture hors
+    échelle est ignorée : le 18/12, le petit modèle local relisait avec une médiane de 5,5 (1re lecture : 7,4) et
+    la moyenne des deux recalait 75 clips sur 96. Absent (clips d'avant le 18/12) = considérée sur l'échelle."""
+    if info.get("polish_cal") is False:
+        return None
+    return info.get("polish_score")
+
+
 def final_note(info: dict) -> float | None:
     """Note retenue : moyenne des 2 lectures de l'IA si le clip a été relu (POLISH_AVERAGE), sinon la 1re."""
-    note, second = info.get("llm"), info.get("polish_score")
+    note, second = info.get("llm"), second_note(info)
     if note is None:
         return None if second is None else float(second)
     if second is not None and get_settings().polish_average:
@@ -138,7 +153,7 @@ def note_reason(info: dict, floor: float) -> str:
     if floor <= 0:
         return ""
     cfg = get_settings()
-    note, second = info.get("llm"), info.get("polish_score")
+    note, second = info.get("llm"), second_note(info)
     if cfg.polish_average and note is not None and second is not None:
         avg = final_note(info)
         if avg < floor:
@@ -218,8 +233,10 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
         return None
     note, title, question = res
     bonus = float(info.get("signal_bonus") or 0)  # même bonus qu'à la 1re note (rafale du chat, cris)
+    from .pipeline import calibrate
+    who = llm.last_judge()
     out = {**info, "polished": True, "polish_score": min(10.0, round(note + bonus, 1)), "polish_raw": note,
-           "title_before": base}
+           "title_before": base, "polish_by": who, "polish_cal": calibrate.calibrated(who, "polish")}
     title = engage.tidy_title(title)
     citation = (info.get("exp") or {}).get("title") == "citation"  # essai du style de titre : on le garde tel quel
     if title and not citation and not engage.too_close(title, "", recent) and not engage.bad_title(title) \
@@ -229,6 +246,23 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
     if q and not info.get("question"):  # la question déjà incrustée en fin de vidéo reste celle de la légende
         out["question"] = q
     return out
+
+
+SHARED_POLISH = ("polished", "polish_score", "polish_raw", "polish_by", "polish_cal", "polished_title", "question")
+
+
+def sibling_polish(s, clip: Clip, info: dict) -> dict | None:
+    """Relecture de l'autre version du même moment (YouTube court / TikTok > 1 min, même groupe), reprise telle
+    quelle : une seule relecture IA par moment (l'IA est le goulot du traitement)."""
+    for other in s.exec(select(Clip).where(Clip.group == clip.group, Clip.id != clip.id)).all():
+        row = s.get(ClipInfo, other.id)
+        try:
+            data = json.loads(row.data) if row and row.data else {}
+        except ValueError:
+            continue
+        if data.get("polished") and data.get("polish_score") is not None:
+            return {**info, **{k: data[k] for k in SHARED_POLISH if k in data}, "polish_shared": other.id}
+    return None
 
 
 def run() -> dict:
@@ -273,6 +307,13 @@ def run() -> dict:
             # relu dès qu'il peut partir, réserve comprise : rien ne part sans la 2e note (voir publish_block)
             can_go = reason(clip, video, info, kw, bar, floor) == "" or (
                 cfg.reserve and reason(clip, video, info, kw, None, base_min()) == "")
+            if not info.get("polished") and info.get("platform"):
+                shared = sibling_polish(s, clip, info)  # l'autre version du même moment est déjà relue
+                if shared is not None:
+                    info = shared
+                    s.merge(ClipInfo(clip_id=clip.id, data=json.dumps(info, ensure_ascii=False)))
+                    s.commit()
+                    clip = s.get(Clip, clip.id)
             if not forced and clip.id not in done_titles and can_go and polish_left > 0 \
                     and not info.get("polished"):
                 polish_left -= 1
@@ -325,7 +366,10 @@ def run() -> dict:
                     s.commit()
             if clip.id in done_titles:
                 continue
-            new = retitle(clip, video, info, recent)
+            mine = recent
+            if info.get("platform"):  # même moment monté pour l'autre plateforme : même titre permis
+                mine = [t for t in recent if t != _PART.sub("", clip.title or "")]
+            new = retitle(clip, video, info, mine)
             c = s.get(Clip, clip.id)
             if new:
                 log.info("Titre corrigé : « %s » → « %s »", c.title, new)

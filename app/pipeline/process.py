@@ -1,6 +1,7 @@
 """Chaîne complète pour une vidéo téléchargée : transcription → moments → rendu des clips."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import random
@@ -18,7 +19,7 @@ from sqlmodel import select
 
 from .. import db, experiments, learning
 from ..config import get_settings
-from ..models import Clip, Post, Source, Video, now
+from ..models import Clip, ClipInfo, Post, Source, Video, now
 from . import (chat, dedupe, engage, facecam, highlights, hook, llm, media, render, sponsor, style, subtitles,
                transcribe)
 
@@ -295,8 +296,11 @@ def recut_moment(m, moments: list, segments: list[dict], idx: list[int], choice:
 
 
 def pool_factor(s) -> int:
-    """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond."""
-    if llm.api_ready():
+    """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond.
+    Seule une IA en ligne qui a le droit de NOTER compte : le 18/12, un fournisseur à quota minuscule ou écarté par
+    le calibrage suffisait à prendre 6 candidats par clip, notés en fait par l'IA locale (~75 s chacun) ; l'Ollama
+    du serveur tournait 24 h/24 et 80 morceaux de live par jour étaient abandonnés faute de temps."""
+    if llm.api_ready("rate"):
         return max(s.llm_pool_factor_api, s.llm_pool_factor)
     return s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor
 
@@ -629,20 +633,29 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
     progress = Progress(video_id, every=0)
     created = 0
     tun = learning.current()
-    todo = sorted(moments, key=lambda m: m.start)
-    for k, m in enumerate(todo):
+    todo = jobs(sorted(moments, key=lambda m: m.start), segments)
+    dup_groups: set[str] = set()
+    for k, (m, variant) in enumerate(todo):
         stop_if_stopping()
         progress(100 * k / len(todo))
         group = m.features.get("group") or uuid.uuid4().hex[:10]
-        with db.session() as ss:  # parties déjà rendues avant un redémarrage
-            done_parts = {c.part for c in ss.exec(select(Clip).where(Clip.video_id == video_id,
-                                                                     Clip.group == group)).all()}
-        if not done_parts and check_duplicate(video, m):
+        m.features["group"] = group
+        if group in dup_groups:  # scène déjà montée ailleurs : ni la version TikTok ni la version YouTube
             continue
-        if s.allow_parts:
+        with db.session() as ss:  # versions / parties déjà rendues avant un redémarrage
+            done_paths = {c.path for c in ss.exec(select(Clip).where(Clip.video_id == video_id,
+                                                                     Clip.group == group)).all()}
+        if not done_paths and not variant and check_duplicate(video, m):
+            dup_groups.add(group)
+            continue
+        t_render = time.monotonic()
+        if variant:  # version YouTube courte : un seul morceau, déjà calé par short_window
+            parts = [(m.start, m.end)]
+        elif s.allow_parts:
             parts = highlights.split_parts(m.start, m.end, segments, s.part_max)
         else:  # un seul Short par moment : la partie 2 n'est presque jamais vue
             parts = [(m.start, min(m.end, m.start + learning.max_len()))]
+        min_len = s.yt_clip_min if variant else s.clip_min
         cam = pick_layout(src, m.start, m.end)
         m.features["layout"] = "split" if cam else "classic"
         mag = render.magazine()
@@ -662,12 +675,12 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
         elif use_teaser(tun):
             tease = highlights.teaser(segments, m.features.get("peak"), parts[0][0], m.end, s.teaser_seconds)
         for i, (a, b) in enumerate(parts, 1):
-            if i in done_parts:
+            label = f"Partie {i}/{len(parts)}" if len(parts) > 1 else ""
+            out = s.clips_dir / str(video_id) / (f"{group}_yt.mp4" if variant else f"{group}_p{i}.mp4")
+            if str(out) in done_paths:
                 created += 1
                 continue
             stop_if_stopping()
-            label = f"Partie {i}/{len(parts)}" if len(parts) > 1 else ""
-            out = s.clips_dir / str(video_id) / f"{group}_p{i}.mp4"
             t_i, body, punch, react_zoom = None, [(a, b)], None, False
             opened = opening if i == 1 else ""  # l'accroche ne concerne que la 1re partie
             thumb, thumb_wide, frame0 = "", "", False
@@ -685,7 +698,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                     hook_text = hook.strip_emojis(hook_text)
                 t_i = tease if i == 1 else None
                 body = (highlights.cut_silences(segments, a, b, s.silence_min, max_frac=s.silence_max_pct / 100,
-                                                  min_len=s.clip_min) if s.cut_silences else [(a, b)])
+                                                  min_len=min_len) if s.cut_silences else [(a, b)])
                 end_text = (engage.end_card(m.features.get("question", ""), i, len(parts))
                             if ask and s.end_question else "")
                 punch = punch_windows(m.features.get("peak"), body, t_i) if experiments.on(exp, "zoom") else None
@@ -730,7 +743,8 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                 status, err = "failed", str(e)
             else:
                 status, err = "ready", ""
-            wide = render_wide_master(src, out, body, segments) if status == "ready" and i == 1 else ""
+            wide = (render_wide_master(src, out, body, segments)
+                    if status == "ready" and i == 1 and variant != "youtube" else "")
             title = m.title + (f" ({label.lower()})" if label else "")
             with db.session() as ss:
                 clip = Clip(video_id=video_id, group=group, part=i, part_count=len(parts), start=a, end=b,
@@ -750,11 +764,15 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "wide_peak": highlights.out_time(body, m.features["peak"])
                                                   if wide and m.features.get("peak") is not None else None,
                                                   "exp": exp_of(exp, react_zoom, opened)
-                                                  if status == "ready" else {}})
+                                                  if status == "ready" else {},
+                                                  **({"platform": m.features["platform"]}
+                                                     if m.features.get("platform") else {})})
                 if status == "ready":
                     created += 1
                     if s.auto_publish:
                         queue_posts(ss, clip)
+            log.info("Rendu %s (%.0f s) : %.0f s de calcul", "YouTube court" if variant else "principal", b - a,
+                     time.monotonic() - t_render)
             progress(100 * (k + i / len(parts)) / len(todo))
     stop_if_skipped(video_id)
     set_status(video_id, "done", error="")
@@ -762,9 +780,49 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
     return created
 
 
+def platform_cuts() -> bool:
+    """Deux versions par moment (YouTube court, TikTok > 1 min) : PLATFORM_CUTS, et les deux plateformes actives."""
+    s = get_settings()
+    return bool(s.platform_cuts and s.publish_youtube and s.publish_tiktok)
+
+
+def jobs(moments: list, segments: list[dict]) -> list[tuple]:
+    """[(moment, variante)] à monter : chaque moment tel quel (TikTok, ≥ CLIP_MIN), puis, si PLATFORM_CUTS, sa
+    version courte pour YouTube (YT_CLIP_MIN à YT_CLIP_MAX s, voir highlights.short_window), même groupe."""
+    s = get_settings()
+    out = []
+    for m in moments:
+        if not platform_cuts():
+            out.append((m, ""))
+            continue
+        a, b = highlights.short_window(segments, m.start, m.end, m.features.get("peak"), s.yt_clip_min,
+                                       s.yt_clip_target, s.yt_clip_max)
+        m.features["group"] = m.features.get("group") or uuid.uuid4().hex[:10]
+        if b - a >= m.end - m.start - 1:  # déjà court : une seule version pour les deux plateformes
+            out.append((m, ""))
+            continue
+        m.features["platform"] = "tiktok"
+        short = copy.copy(m)
+        text = highlights.text_between(segments, a, b)
+        short.start, short.end = a, b
+        short.features = {**m.features, "platform": "youtube", "text": text[:400],
+                          "dedupe_text": text[:dedupe.TEXT_CHARS], "cut_long": [round(m.start, 1), round(m.end, 1)]}
+        out += [(m, ""), (short, "youtube")]
+    return out
+
+
 def queue_posts(ss, clip: Clip) -> None:
     s = get_settings()
+    only = ""
+    info = ss.get(ClipInfo, clip.id)
+    if info and info.data:
+        try:
+            only = json.loads(info.data).get("platform", "")
+        except ValueError:
+            only = ""
     for platform, enabled in (("youtube", s.publish_youtube), ("tiktok", s.publish_tiktok)):
+        if only and platform != only:
+            continue  # version faite pour l'autre plateforme (YouTube court / TikTok > 1 min)
         exists = ss.exec(select(Post).where(Post.clip_id == clip.id, Post.platform == platform)).first()
         if enabled and not exists:
             ss.add(Post(clip_id=clip.id, platform=platform))

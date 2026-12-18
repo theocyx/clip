@@ -60,7 +60,8 @@ def test_render_resumes_without_duplicates(monkeypatch, tmp_path):
     n = process.process(vid)
     all_clips = clips(vid)
     assert n == len(all_clips) > 1
-    assert len({(c.group, c.part) for c in all_clips}) == len(all_clips)
+    assert len({(c.group, c.part, c.path) for c in all_clips}) == len(all_clips)
+    assert len({c.path for c in all_clips}) == len(all_clips)  # aucune version montée deux fois
     assert first[0].id in {c.id for c in all_clips}
     assert len(calls) == len(all_clips)
     assert not (process.video_dir(vid) / "analysis.json").exists()
