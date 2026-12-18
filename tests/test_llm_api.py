@@ -371,3 +371,36 @@ def test_gateway_end_to_end(monkeypatch):
     _, url, body = sent[-1]
     assert url == "https://api.routeway.ai/v1/chat/completions" and body["model"] == "z-ai/glm-5.3:free"
     cloud.reset()
+
+
+def test_mistral_prefers_mistral_5():
+    ids = ["mistral-large-latest", "mistral-medium-latest", "mistral-5-nano", "mistral-5-flash", "mistral-small-latest"]
+    assert cloud.pick_model(ids, cloud.SPECS["mistral"].prefs) == "mistral-5-flash"
+    assert cloud.pick_model(["mistral-large-latest", "mistral-5-nano-2612"], cloud.SPECS["mistral"].prefs) == \
+        "mistral-5-nano-2612"
+    assert cloud.pick_model(["mistral-medium-latest", "mistral-large-latest"], cloud.SPECS["mistral"].prefs) == \
+        "mistral-large-latest"
+    assert cloud.pick_model(["mistralai/mistral-5-flash:free", "meta-llama/llama-3.3-70b-instruct:free"],
+                            cloud.SPECS["routeway"].prefs) == "mistralai/mistral-5-flash:free"
+
+
+def test_model_refused_to_account_falls_to_next_model(monkeypatch):
+    def chat(body):
+        if body["model"] == "mistral-5-flash":
+            return resp(403, {"message": "Model mistral-5-flash is not available on your plan"})
+        return answer('{"score": 8}')
+    sent = _one(monkeypatch, "mistral", resp(200, {"data": [{"id": "mistral-5-flash"}, {"id": "mistral-5-nano"}]}), chat)
+    assert llm._ask_ollama("p") == '{"score": 6}'  # cette question : IA locale
+    st = cloud._state("mistral")
+    assert st.pause_until <= time.time()  # Mistral pas en pause
+    assert llm._ask_ollama("p") == '{"score": 8}'
+    assert sent[-1][2]["model"] == "mistral-5-nano"
+    cloud.reset()
+
+
+def test_bad_key_still_pauses_long(monkeypatch):
+    _one(monkeypatch, "mistral", resp(200, {"data": [{"id": "mistral-5-flash"}]}),
+         lambda body: resp(403, {"message": "Invalid API key for model access"}))
+    assert llm._ask_ollama("p") == '{"score": 6}'
+    assert cloud._state("mistral").pause_until - time.time() > 3600
+    cloud.reset()

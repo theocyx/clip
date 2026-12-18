@@ -39,7 +39,8 @@ class Spec:
 # « gpt-oss-120b:free », « deepseek-ai/DeepSeek-V4.1-Flash »…) : on y cherche les mêmes gros modèles ouverts,
 # du meilleur juge au plus petit, quel que soit le préfixe. free=True : seulement les modèles marqués gratuits
 # (:free, -free, /free), les autres sont payants sur ces passerelles.
-_FAMILIES = (r"gpt-oss-120b", r"deepseek-(chat-)?v[\d.]+(-flash)?", r"glm-[\d.]+(-flash)?", r"kimi-k2[\w.-]*",
+_FAMILIES = (r"gpt-oss-120b", r"deepseek-(chat-)?v[\d.]+(-flash)?", r"glm-[\d.]+(-flash)?",
+             r"mistral-5-(flash|nano)[\w.-]*", r"kimi-k2[\w.-]*",
              r"qwen-?[\d.]+-235b[\w.-]*", r"llama-3\.3-70b[\w.-]*", r"gemma-?\d+-(31|27|26)b[\w.-]*",
              r"mistral-(medium|small)[\w.-]*", r"gpt-oss-20b")
 
@@ -55,8 +56,11 @@ SPECS = {
                  (r"openai/gpt-oss-120b", r"llama-3\.3-70b-versatile", r"qwen.*32b", r"openai/gpt-oss-20b"), "Groq"),
     "cerebras": Spec("cerebras", "https://api.cerebras.ai/v1",
                      (r"gpt-oss-120b", r"qwen-3-235b.*instruct.*", r"llama-3\.3-70b", r"qwen-3-32b"), "Cerebras"),
+    # Mistral 5 Flash (déc. 2026, poids ouverts, 422 Md de paramètres dont 24 actifs) : indice Artificial Analysis 40
+    # contre 26 pour Mistral Large 4, et 2,5× plus rapide ; Nano (95 Md / 6,7 actifs) bat encore Large 4.
     "mistral": Spec("mistral", "https://api.mistral.ai/v1",
-                    (r"mistral-medium-latest", r"mistral-large-latest", r"mistral-small-latest"), "Mistral"),
+                    (r"mistral-5-flash", r"mistral-5-nano", r"mistral-large-latest", r"mistral-medium-latest",
+                     r"mistral-small-latest"), "Mistral"),
     "gemini": Spec("gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
                    (r"(models/)?gemini-[\d.]+-flash", r"(models/)?gemini-flash-latest", r"(models/)?gemini-[\d.]+-flash-lite"),
                    "Gemini"),
@@ -125,6 +129,7 @@ class State:
     used: int = 0
     failed: int = 0
     last_error: str = ""
+    skip: dict[str, float] = field(default_factory=dict)  # modèles refusés à ce compte → jusqu'à quand les éviter
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -271,7 +276,9 @@ def _model(p: Provider, timeout: float) -> str:
         ids = [str(m.get("id", "")) for m in rows if isinstance(m, dict)] if isinstance(rows, list) else []
     elif not (p.fallback and code in (404, 405)):
         r.raise_for_status()
-    chosen = pick_model(ids, p.prefs)
+    now = time.time()
+    st.skip = {m: t for m, t in st.skip.items() if t > now}
+    chosen = pick_model([m for m in ids if m.removeprefix("models/") not in st.skip], p.prefs)
     if not chosen and not ids and p.fallback:
         chosen = p.fallback  # liste non publiée : modèle connu de ce fournisseur
     if not chosen:
@@ -331,7 +338,15 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
             for k in ("reasoning_effort", "reasoning", "thinking"):
                 body.pop(k, None)
         r = httpx.post(url, json=body, headers=headers, timeout=timeout)
-    if r.status_code == 404 and not p.model and model == p.fallback:
+    txt = r.text.lower() if r.status_code in (400, 403, 404) else ""
+    if (txt and not p.model and model != p.fallback and "model" in txt
+            and not re.search(r"api[ _-]?key|unauthori[sz]ed|invalid token|credential", txt)):
+        # modèle listé mais refusé à ce compte (réservé aux offres payantes, préversion…) : le suivant des
+        # préférences le remplace dès la prochaine question, sans mettre tout le fournisseur en pause
+        st.skip[model] = time.time() + MAX_PAUSE
+        st.model_at = 0.0
+        log.info("IA en ligne %s : modèle %s refusé (HTTP %s), modèle suivant", p.label, model, r.status_code)
+    elif r.status_code == 404 and not p.model and model == p.fallback:
         _pause(p, MAX_PAUSE, f"modèle {model} introuvable : mettre {p.name.upper()}_MODEL")
     elif r.status_code == 404 and not p.model:
         st.model_at = 0.0  # modèle retiré entre deux lectures de /models : rechoisi à la prochaine question
