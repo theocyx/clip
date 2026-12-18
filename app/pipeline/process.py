@@ -295,8 +295,11 @@ def recut_moment(m, moments: list, segments: list[dict], idx: list[int], choice:
 
 
 def pool_factor(s) -> int:
-    """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond."""
-    if llm.api_ready():
+    """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond.
+    Seule une IA en ligne qui a le droit de NOTER compte : le 18/12, un fournisseur à quota minuscule ou écarté par
+    le calibrage suffisait à prendre 6 candidats par clip, notés en fait par l'IA locale (~75 s chacun) ; l'Ollama
+    du serveur tournait 24 h/24 et 80 morceaux de live par jour étaient abandonnés faute de temps."""
+    if llm.api_ready("rate"):
         return max(s.llm_pool_factor_api, s.llm_pool_factor)
     return s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor
 

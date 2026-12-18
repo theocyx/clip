@@ -93,12 +93,30 @@ def usable(who: str, kind: str = "rate") -> bool:
     calibrage montre qu'elle ne distingue pas nos bons Shorts des mauvais."""
     if not get_settings().llm_calib:
         return True
-    c = load().get(f"{who}|{kind}")
-    return bool(c.get("ok", True)) if c else True
+    data = load()
+    c = data.get(f"{who}|{kind}")
+    if not c or c.get("ok", True):
+        return True
+    # 18/12 : Cerebras (gpt-oss-120b), seule IA mesurée, était écartée comme « aveugle » et la notation retombait
+    # sur le petit modèle local, ni meilleur ni calibré. Une IA aveugle n'est écartée que si une autre IA, elle,
+    # distingue nos bons Shorts des mauvais ; sinon la moins aveugle reste, avec son décalage.
+    others = [v for k, v in data.items() if k.endswith(f"|{kind}") and k != f"{who}|{kind}"]
+    if any(v.get("ok", True) for v in others):
+        return False
+    return float(c.get("gap", 0)) >= max((float(v.get("gap", 0)) for v in others), default=float("-inf"))
 
 
 def excluded(who: str, kind: str = "rate") -> bool:
     return not usable(who, kind)
+
+
+def calibrated(who: str, kind: str) -> bool:
+    """La note de cette IA pour cette consigne est-elle sur notre échelle (calibrage à elle, ou décalage médian
+    d'IA calibrées) ? Sans ça, une relecture du petit modèle local (médiane 5,5 contre 7,4 à la 1re lecture le
+    18/12) recalait 3 clips sur 4 en faisant la moyenne de deux échelles différentes."""
+    if not who or not get_settings().llm_calib:
+        return True  # calibrage coupé (ou IA inconnue) : notes brutes, comme avant le calibrage
+    return f"{who}|{kind}" in load() or default_shift(kind) is not None
 
 
 # ---------- Jeu de référence : nos Shorts GTA publiés, les plus vus et les moins vus ----------
@@ -126,22 +144,62 @@ def _ass_lines(path: Path) -> list[tuple[float, str]]:
     return uniq
 
 
+REF_VERSION = 2  # jeu de référence changé (18/12) : les calibrages faits avec l'ancien sont refaits
+
+
+def _relative(rows: list[tuple[int, object, int]], days: float = 3) -> dict[int, float]:
+    """{clip: vues / médiane des vues des Shorts publiés à ±days jours}. Les vues baissent avec le temps (la hype
+    GTA 6 retombe) : un Short à 300 vues le 15/12 vaut un Short à 700 vues le 01/12. Sans ce rapport, le jeu des
+    « pires » se remplissait de vieux Shorts de la chaîne naissante."""
+    out = {}
+    for cid, at, views in rows:
+        near = [v for _, a, v in rows if abs((a - at).total_seconds()) <= days * 86400]
+        med = statistics.median(near) if near else 0
+        out[cid] = views / max(1.0, med)
+    return out
+
+
 def reference(n: int | None = None, min_age_days: float = 2) -> tuple[list[dict], list[dict]]:
-    """(meilleurs, pires) : n Shorts GTA YouTube publiés depuis au moins min_age_days, avec leurs sous-titres."""
+    """(meilleurs, pires) : n Shorts GTA YouTube publiés depuis au moins min_age_days, avec leurs sous-titres.
+
+    18/12 : les « pires » étaient surtout la rafale de 98 Shorts du 18/11 (2 à 23 vues, chaîne naissante) : pas
+    mauvais par leur contenu, aucune IA ne pouvait les distinguer (Cerebras : 4,35 contre 4,30), toutes étaient
+    déclarées aveugles et la notation retombait sur le petit modèle local non calibré. Désormais : Shorts publiés
+    depuis LEARN_SINCE, hors rafales (moins de BURST_MINUTES après le précédent), classés par vues RELATIVES à
+    leur période (voir _relative)."""
+    from datetime import datetime
     from sqlalchemy import text as sql
-    from .. import db
-    n = n or get_settings().llm_calib_n
-    q = sql("""select p.clip_id as cid, max(s.views) as views
+    from .. import db, learning
+    cfg = get_settings()
+    n = n or cfg.llm_calib_n
+    q = sql("""select p.clip_id as cid, min(p.published_at) as at, max(s.views) as views
                from post p join poststat s on s.post_id = p.id
                where p.platform = 'youtube' and p.status = 'published'
                  and p.published_at <= datetime('now', :age)
                group by p.clip_id""")
-    items = []
+    # toutes les publications YouTube, pour repérer les rafales
+    qall = sql("select published_at from post where platform = 'youtube' and status = 'published' "
+               "and published_at is not null order by published_at")
+    try:
+        since = datetime.fromisoformat(cfg.learn_since) if cfg.learn_since else None
+    except ValueError:
+        since = None
+
+    def as_dt(v):
+        return v if isinstance(v, datetime) else datetime.fromisoformat(str(v))
+
+    items, rows = [], []
     with db.session() as s:
-        rows = s.execute(q, {"age": f"-{min_age_days} days"}).all()
-        for cid, views in rows:
+        stamps = [as_dt(r[0]) for r in s.execute(qall).all()]
+        for cid, at, views in s.execute(q, {"age": f"-{max(1.0, min_age_days)} days"}).all():
+            at = as_dt(at)
+            if since and at < since:
+                continue
+            k = stamps.index(at) if at in stamps else -1
+            if k > 0 and learning.is_burst((at - stamps[k - 1]).total_seconds() / 60):
+                continue  # noyé dans une rafale : ses vues ne disent rien du clip lui-même
             clip = s.execute(sql("select c.path, c.title, v.title from clip c join video v on v.id = c.video_id "
-                                              "where c.id = :id"), {"id": cid}).first()
+                                 "where c.id = :id"), {"id": cid}).first()
             if not clip or not clip[0]:
                 continue
             path, title, vtitle = clip
@@ -155,9 +213,13 @@ def reference(n: int | None = None, min_age_days: float = 2) -> tuple[list[dict]
                 continue
             info = s.execute(sql("select data from clipinfo where clip_id = :id"), {"id": cid}).first()
             hook = (json.loads(info[0]).get("hook", "") if info and info[0] else "")
+            rows.append((cid, at, int(views or 0)))
             items.append({"clip": cid, "views": int(views or 0), "title": re.sub(r"\s*\(\d+/\d+\)$", "", title or ""),
                           "video_title": vtitle or "", "lines": lines, "hook": hook})
-    items.sort(key=lambda x: -x["views"])
+    rel = _relative(rows)
+    for it in items:
+        it["rel"] = round(rel.get(it["clip"], 0.0), 3)
+    items.sort(key=lambda x: (-x["rel"], -x["views"]))
     if len(items) < 2 * n:
         n = len(items) // 2
     return items[:n], (items[-n:] if n else [])
@@ -285,7 +347,7 @@ def measure(judge: str, top: list[dict], flop: list[dict], stop=None) -> dict[st
         mt, mf = statistics.median(g["top"]), statistics.median(g["flop"])
         out[key] = {"shift": round(s.llm_calib_target - mt, 2), "top": round(mt, 2), "flop": round(mf, 2),
                     "gap": round(mt - mf, 2), "ok": mt - mf >= s.llm_calib_min_gap,
-                    "n": [len(g["top"]), len(g["flop"])], "at": time.time()}
+                    "n": [len(g["top"]), len(g["flop"])], "at": time.time(), "ref": REF_VERSION}
     # mesure complète : on repart de zéro au prochain calibrage
     _save_partial({k: v for k, v in part.items() if not k.startswith(family)})
     return out
@@ -295,6 +357,8 @@ def stale(who_prefix: str, data: dict) -> bool:
     """Pas de calibrage pour cette IA (ou ce modèle), ou plus vieux que LLM_CALIB_DAYS."""
     days = get_settings().llm_calib_days
     found = [v for k, v in data.items() if k.startswith(who_prefix + "|")]
+    if any(v.get("ref", 1) != REF_VERSION for v in found):
+        return True  # mesuré sur l'ancien jeu de référence
     return not found or min(v.get("at", 0) for v in found) < time.time() - days * 86400
 
 
@@ -327,7 +391,8 @@ def run(stop=None, force: bool = False) -> str:
         if not prefix or (not force and not stale(prefix, data)):
             continue
         log.info("Calibrage de l'IA %s : %d meilleurs Shorts (%d à %d vues) contre %d pires (%d à %d vues)",
-                 prefix, len(top), top[-1]["views"], top[0]["views"], len(flop), flop[-1]["views"], flop[0]["views"])
+                 prefix, len(top), min(t["views"] for t in top), max(t["views"] for t in top), len(flop),
+                 min(t["views"] for t in flop), max(t["views"] for t in flop))
         res = measure(judge, top, flop, stop)
         if not res:
             continue

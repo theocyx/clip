@@ -1,0 +1,23 @@
+# Tests automatiques à chaque push et pull request : une PR ne part sur main qu'avec la suite au vert.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - name: ffmpeg et polices
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core tesseract-ocr tesseract-ocr-fra
+      - name: Dépendances
+        run: pip install -r requirements-dev.txt
+      - name: Tests
+        run: python -m pytest -q
