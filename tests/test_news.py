@@ -164,6 +164,9 @@ def test_free_licenses_only():
 
 def test_find_falls_back_to_animated_words(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "news_wikimedia", False)
+    # aucune banque d'images ne répond (hors ligne) : sans ça, le test dépendait du réseau (rouge sur GitHub)
+    for name in ("pexels", "pixabay", "openverse", "commons", "ai_image"):
+        monkeypatch.setattr(visuals, name, lambda *a, **k: None)
     shot = visuals.find("game controller", "Le jeu fait 25 millions de ventes", tmp_path, set(), 0)
     assert shot.kind == "kinetic" and shot.text == "25 millions" and shot.credit == ""
     card = visuals.card("25 millions", tmp_path / "c.jpg")  # carte fixe gardée quand NEWS_MOTION=false

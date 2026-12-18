@@ -248,6 +248,23 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
     return out
 
 
+SHARED_POLISH = ("polished", "polish_score", "polish_raw", "polish_by", "polish_cal", "polished_title", "question")
+
+
+def sibling_polish(s, clip: Clip, info: dict) -> dict | None:
+    """Relecture de l'autre version du même moment (YouTube court / TikTok > 1 min, même groupe), reprise telle
+    quelle : une seule relecture IA par moment (l'IA est le goulot du traitement)."""
+    for other in s.exec(select(Clip).where(Clip.group == clip.group, Clip.id != clip.id)).all():
+        row = s.get(ClipInfo, other.id)
+        try:
+            data = json.loads(row.data) if row and row.data else {}
+        except ValueError:
+            continue
+        if data.get("polished") and data.get("polish_score") is not None:
+            return {**info, **{k: data[k] for k in SHARED_POLISH if k in data}, "polish_shared": other.id}
+    return None
+
+
 def run() -> dict:
     """Retire de la file les clips qui feraient baisser la chaîne et corrige les titres recopiés.
     Les clips qui passent le seuil sont d'abord relus par l'IA (2e note, meilleur titre).
@@ -290,6 +307,13 @@ def run() -> dict:
             # relu dès qu'il peut partir, réserve comprise : rien ne part sans la 2e note (voir publish_block)
             can_go = reason(clip, video, info, kw, bar, floor) == "" or (
                 cfg.reserve and reason(clip, video, info, kw, None, base_min()) == "")
+            if not info.get("polished") and info.get("platform"):
+                shared = sibling_polish(s, clip, info)  # l'autre version du même moment est déjà relue
+                if shared is not None:
+                    info = shared
+                    s.merge(ClipInfo(clip_id=clip.id, data=json.dumps(info, ensure_ascii=False)))
+                    s.commit()
+                    clip = s.get(Clip, clip.id)
             if not forced and clip.id not in done_titles and can_go and polish_left > 0 \
                     and not info.get("polished"):
                 polish_left -= 1
@@ -342,7 +366,10 @@ def run() -> dict:
                     s.commit()
             if clip.id in done_titles:
                 continue
-            new = retitle(clip, video, info, recent)
+            mine = recent
+            if info.get("platform"):  # même moment monté pour l'autre plateforme : même titre permis
+                mine = [t for t in recent if t != _PART.sub("", clip.title or "")]
+            new = retitle(clip, video, info, mine)
             c = s.get(Clip, clip.id)
             if new:
                 log.info("Titre corrigé : « %s » → « %s »", c.title, new)

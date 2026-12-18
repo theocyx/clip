@@ -1,4 +1,5 @@
 from app import db, platforms, worker
+from app.config import get_settings
 from app.models import Clip, Post, Video
 
 
@@ -123,3 +124,57 @@ def test_next_video_newest_first_and_stale_chunks(monkeypatch):
             v.status = "done"
             s.add(v)
         s.commit()
+
+
+def test_tiktok_has_its_own_daily_cap(monkeypatch):
+    """18/12 : le rythme auto YouTube (10/jour) bridait aussi TikTok ; TikTok va jusqu'à TIKTOK_DAILY_MAX (Zernio 15)."""
+    from app import platforms
+    s = get_settings()
+    monkeypatch.setattr(s, "tiktok_daily_max", 15)
+    monkeypatch.setattr(worker.pace, "forced", lambda: False)
+    monkeypatch.setattr(worker.gta6, "active", lambda: False)
+    monkeypatch.setattr(worker, "daily_cap", lambda: 10)
+    monkeypatch.setattr(platforms, "daily_limit", lambda p: 100)
+    assert worker.post_limit("tiktok") == 15 and worker.post_limit("youtube") == 10
+    monkeypatch.setattr(platforms, "daily_limit", lambda p: 8)  # limite de l'interface plus basse : elle prime
+    assert worker.post_limit("tiktok") == 8
+    monkeypatch.setattr(s, "tiktok_daily_max", 0)  # 0 = comme avant (rythme auto)
+    assert worker.post_limit("tiktok") == 8 and worker.post_limit("youtube") == 8
+
+
+def test_httpx_urls_not_logged(tmp_path, monkeypatch):
+    import logging
+    from app import logs
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path)
+    logs.setup("test-secrets")
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING
+    root = logging.getLogger()
+    for h in [h for h in root.handlers if getattr(h, "baseFilename", "").endswith("test-secrets.log")]:
+        root.removeHandler(h)
+        h.close()
+
+
+def test_stale_chunks_wait_longer_for_good_streamers(monkeypatch):
+    from datetime import timedelta
+    from app.models import now
+    monkeypatch.setattr(get_settings(), "stale_chunk_hours", 6)
+    monkeypatch.setattr(worker.growth, "source_factor", lambda sid: {1: 1.6, 2: 0.6}.get(sid, 1.0))
+    with db.session() as s:
+        good = Video(key="stale:good", url="u", status="downloaded", is_live=True, source_id=1,
+                     created_at=now() - timedelta(hours=8))
+        bad = Video(key="stale:bad", url="u", status="downloaded", is_live=True, source_id=2,
+                    created_at=now() - timedelta(hours=4))
+        s.add(good)
+        s.add(bad)
+        s.commit()
+        ids = good.id, bad.id
+    try:
+        assert worker.drop_stale() == 1
+        with db.session() as s:
+            assert s.get(Video, ids[0]).status == "downloaded"  # Michou : 9,6 h de délai
+            assert s.get(Video, ids[1]).status == "skipped"  # 3,6 h pour un streamer qui ne fait pas de vues
+    finally:
+        with db.session() as s:
+            for i in ids:
+                s.delete(s.get(Video, i))
+            s.commit()

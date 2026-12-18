@@ -89,6 +89,9 @@ def check_source(src: Source, lives: list[sources.Found] | None = None, videos: 
                         v.status, v.error = "skipped", "Live terminé avant d'être enregistré"
                     s.add(v)
         src = s.get(Source, src.id)
+        if src is None:  # chaîne supprimée par la découverte pendant sa vérification (AttributeError les 09, 13 et 15/12)
+            s.commit()
+            return added
         src.initialized = True
         src.last_checked = now()
         s.add(src)
@@ -302,13 +305,18 @@ def is_skipped(video_id: int) -> bool:
 
 
 def drop_stale() -> int:
-    """Abandonne les morceaux de live téléchargés qui attendent depuis trop longtemps (plus d'actualité)."""
+    """Abandonne les morceaux de live téléchargés qui attendent depuis trop longtemps (plus d'actualité).
+    Le délai suit le poids du streamer (growth.source_factor) : un morceau de Michou (×1,6) attend 9,6 h, celui
+    d'un streamer dont les Shorts ne font pas de vues (×0,6) 3,6 h. Le 18/12 : 80 morceaux abandonnés par jour,
+    sans regarder lesquels."""
     h = get_settings().stale_chunk_hours
     if h <= 0:
         return 0
     with db.session() as s:
-        old = s.exec(select(Video).where(Video.status == "downloaded", Video.is_live == True,  # noqa: E712
-                                         Video.created_at < now() - timedelta(hours=h))).all()
+        waiting = s.exec(select(Video).where(Video.status == "downloaded", Video.is_live == True,  # noqa: E712
+                                             Video.created_at < now() - timedelta(hours=h * 0.5))).all()
+        old = [v for v in waiting
+               if v.created_at < now() - timedelta(hours=h * growth.source_factor(v.source_id))]
         for v in old:
             v.status, v.error = "skipped", f"Morceau en attente depuis plus de {h:g} h : abandonné"
             s.add(v)
@@ -329,7 +337,9 @@ def videos_todo() -> list[Video]:
             if not get_settings().source_priority:
                 return todo
             # les streamers dont les clips marchent le mieux d'abord, puis le plus récent
-            return sorted(todo, key=lambda v: (-growth.source_tier(v.source_id), -v.created_at.timestamp()))
+            return sorted(todo, key=lambda v: (-growth.source_tier(v.source_id),
+                                               -round(growth.source_factor(v.source_id), 2),
+                                               -v.created_at.timestamp()))
         # mode GTA 6 : les lives GTA 6 des plus gros streamers passent devant
         srcs = {x.id: x for x in s.exec(select(Source)).all()}
         return sorted(todo, key=lambda v: gta6.process_priority(v, srcs.get(v.source_id)))
@@ -613,6 +623,11 @@ def post_limit(platform: str = "youtube") -> int:
         return _capped(cfg.gta6_max_posts_per_day)
     ui = platforms.daily_limit(platform)
     limit = ui if ui is not None else max(0, cfg.max_posts_per_day)
+    if platform == "tiktok" and cfg.tiktok_daily_max > 0:
+        # TikTok a son propre plafond (limite Zernio : 15 vidéos / 24 h), pas le rythme auto de YouTube : le volume
+        # y fait les vues et les abonnés (objectif Creator Rewards : 100 000 vues / 30 j). Le 18/12 : pace 10/jour
+        # appliqué aux deux plateformes, 1 à 12 TikTok par jour.
+        return min(limit, cfg.tiktok_daily_max) if limit else cfg.tiktok_daily_max
     return _capped(limit)
 
 

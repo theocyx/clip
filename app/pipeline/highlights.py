@@ -209,6 +209,26 @@ def recut(segments: list[dict], first: int, last: int, min_len: float, max_len: 
     return max(0.0, segments[first]["start"] - 0.3), min(total, segments[last]["end"] + 0.4)
 
 
+def short_window(segments: list[dict], start: float, end: float, peak: float | None, lo: float, target: float,
+                 hi: float) -> tuple[float, float]:
+    """Version courte (YouTube, lo à hi s, vers target) d'un moment [start, end] : elle finit sur la chute (fin
+    choisie par l'IA) et commence sur un début de phrase. Si le pic (rire, cri, rafale du chat) est trop tôt pour
+    tenir dans la fenêtre, elle se cale autour du pic. 18/12 : Shorts YouTube < 45 s 756 vues médianes contre 143
+    à 60-74 s sur la même période ; TikTok, lui, ne paie que les vidéos de plus d'1 min."""
+    if end - start <= hi:
+        return start, end
+    anchor = end
+    if peak is not None and start <= peak < end - target + 3:
+        anchor = min(end, peak + target / 3)  # 2/3 de mise en place avant le pic, 1/3 de réaction après
+        ends = [sg["end"] + 0.4 for sg in segments if anchor <= sg["end"] + 0.4 <= end]
+        anchor = min(ends) if ends else anchor
+        anchor = max(anchor, min(end, start + target))
+    starts = [sg["start"] - 0.3 for sg in segments
+              if sg["start"] - 0.3 >= start - 0.01 and lo <= anchor - (sg["start"] - 0.3) <= hi]
+    a = min(starts, key=lambda t: abs((anchor - t) - target)) if starts else max(start, anchor - target)
+    return max(start, a), anchor
+
+
 def text_between(segments: list[dict], a: float, b: float) -> str:
     return " ".join(s["text"] for s in segments if s["end"] > a and s["start"] < b).strip()
 

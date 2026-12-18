@@ -533,6 +533,14 @@ class Settings(BaseSettings):
     compil_loudnorm: bool = True  # son mis au même niveau d'un moment à l'autre (-14 LUFS, norme YouTube)
     compil_category: str = "20"  # 20 = Gaming (histoires : 24 = Divertissement)
 
+    # --- Durée par plateforme (18/12) ---
+    platform_cuts: bool = True  # 2 versions par moment : YouTube court (vues ×3-5 sous 45 s) et TikTok > 1 min (Creator Rewards)
+    yt_clip_min: float = 30.0
+    yt_clip_target: float = 40.0
+    yt_clip_max: float = 45.0
+    # --- Volume TikTok (18/12) ---
+    tiktok_daily_max: int = 15  # TikTok/jour au plus, indépendant du rythme auto YouTube (limite Zernio 15/24 h ; 0 = rythme auto)
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "clip.db"
