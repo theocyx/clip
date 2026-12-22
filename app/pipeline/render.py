@@ -240,11 +240,29 @@ def measure_loudness(src: Path, pieces: list[tuple[float, float]]) -> dict | Non
         return None
 
 
+DUCK_RAMP = 0.2  # s : le son du live descend et remonte en douceur autour de la voix
+
+
+def voice_mix(voice: list, first: int) -> str:
+    """Suite de la chaîne du son du live : baissé pendant chaque phrase de la voix off (entrées `first`, first+1…),
+    puis mélangé avec elle, sans saturer."""
+    from ..news.montage import VOICE_FX
+
+    r, low = DUCK_RAMP, min(1.0, max(0.0, get_settings().comment_duck))
+    near = "+".join(f"clip(min((t-{v.start - r:.2f})/{r},({v.end + r:.2f}-t)/{r}),0,1)" for v in voice)
+    out = f",aformat=channel_layouts=stereo,asetnsamples=n=512,volume='1-{1 - low:.2f}*min(1,{near})':eval=frame[live];"
+    for k, v in enumerate(voice):
+        out += (f"[{first + k}:a]aresample=48000,{VOICE_FX},volume=3dB,aformat=channel_layouts=stereo,"
+                f"adelay={round(max(0.0, v.start) * 1000)}:all=1[vo{k}];")
+    return (out + "[live]" + "".join(f"[vo{k}]" for k in range(len(voice)))
+            + f"amix=inputs={len(voice) + 1}:duration=first:normalize=0,alimiter=limit=0.84:level=0,{CLEAN_TS}")
+
+
 def build_cmd(src: Path, start: float, end: float, ass_name: str, out: Path, codec: str | None = None,
               overlay: str = "", overlay_seconds: float = 0, cam=None,
               teaser: tuple[float, float] | None = None, cuts: list[tuple[float, float]] | None = None,
               punch: list[tuple[float, float]] | None = None, bar: bool = False,
-              loud: dict | None = None, extras: list | None = None) -> list[str]:
+              loud: dict | None = None, extras: list | None = None, voice: list | None = None) -> list[str]:
     """overlay : image PNG 1080 px de large (accroche avec emojis) posée en haut, sur `overlay_seconds` s (0 = tout).
 
     cam : zone de la facecam (facecam.Box) pour le format split, None = format classique.
@@ -253,7 +271,8 @@ def build_cmd(src: Path, start: float, end: float, ass_name: str, out: Path, cod
     punch : fenêtres de zoom (temps du clip final). bar : barre de progression en haut.
     loud : mesure du volume (measure_loudness) pour une normalisation en 2 passes.
     extras : cartes PNG 1080 px de large (titre, message du chat, crédit…) [(chemin, y, début, fin[, glisse])],
-    centrées, qui arrivent en glissant de quelques pixels vers le haut (sauf glisse=False)."""
+    centrées, qui arrivent en glissant de quelques pixels vers le haut (sauf glisse=False).
+    voice : phrases de la voix off (commentary.Line : wav, start, end), son du live baissé dessous."""
     s = get_settings()
     codec = resolve_codec(codec)
     afilter = audio_filter(loud)
@@ -300,20 +319,28 @@ def build_cmd(src: Path, start: float, end: float, ass_name: str, out: Path, cod
         cmd += ["-i", overlay]
     for e in extras:
         cmd += ["-i", str(e[0])]
-    if n > 1:
+    if voice:
+        first = n + (1 if overlay else 0) + len(extras)
+        for v in voice:
+            cmd += ["-i", str(v.wav)]
+        live = "[ca]" if n > 1 else f"[0:a]{piece_audio(*pieces[0])},"
+        cmd += ["-filter_complex", vf + f"[v];{live}{loud_chain(afilter)}{voice_mix(voice, first)}[a]",
+                "-map", "[v]", "-map", "[a]"]
+    elif n > 1:
         cmd += ["-filter_complex", vf + f"[v];[ca]{loud_chain(afilter)}[a]", "-map", "[v]", "-map", "[a]"]
     else:
         cmd += ["-filter_complex", vf + "[v]",
                 "-map", "[v]", "-map", "0:a:0?"]
     cmd += video_args(codec)
-    cmd += AUDIO_ARGS + ([] if n > 1 else ["-af", f"{piece_audio(*pieces[0])},{loud_chain(afilter)}"])
+    cmd += AUDIO_ARGS + ([] if n > 1 or voice else ["-af", f"{piece_audio(*pieces[0])},{loud_chain(afilter)}"])
     cmd += ["-movflags", "+faststart", str(out)]
     return cmd
 
 
 def render(src: Path, start: float, end: float, ass_text: str, out: Path, overlay: str = "",
            overlay_seconds: float = 0, cam=None, teaser: tuple[float, float] | None = None,
-           cuts=None, punch=None, bar: bool = False, extras: list | None = None) -> Path:
+           cuts=None, punch=None, bar: bool = False, extras: list | None = None,
+           voice: list | None = None) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     ass_name = out.stem + ".ass"
     (out.parent / ass_name).write_text(ass_text, encoding="utf-8")
@@ -323,7 +350,7 @@ def render(src: Path, start: float, end: float, ass_text: str, out: Path, overla
         codec = "libx264"
     pieces = ([teaser] if teaser else []) + list(cuts or [(start, end)])
     loud = measure_loudness(src.resolve(), pieces)
-    ov = (overlay, overlay_seconds, cam, teaser, cuts, punch, bar, loud, extras)
+    ov = (overlay, overlay_seconds, cam, teaser, cuts, punch, bar, loud, extras, voice)
     if gpu.can("render"):  # tour gaming allumée : montage en qualité maximale (60 i/s, encodage lent et fin)
         cmd = build_cmd(src.resolve(), start, end, ass_name, out.resolve(), "libx264", *ov)
         if gpu.render(cmd, src.resolve(), out.resolve(), out.parent.resolve()):
@@ -353,9 +380,9 @@ def run_ffmpeg(cmd: list[str], cwd: Path, timeout: float = RENDER_TIMEOUT) -> su
 
 def _run(src: Path, start: float, end: float, ass_name: str, out: Path, codec: str, overlay: str = "",
          overlay_seconds: float = 0, cam=None, teaser=None, cuts=None, punch=None, bar=False, loud=None,
-         extras=None):
+         extras=None, voice=None):
     cmd = build_cmd(src.resolve(), start, end, ass_name, out.resolve(), codec, overlay, overlay_seconds, cam, teaser,
-                    cuts, punch, bar, loud, extras)
+                    cuts, punch, bar, loud, extras, voice)
     return run_ffmpeg(cmd, out.parent)
 
 

@@ -495,6 +495,13 @@ def clip_question(clip: Clip) -> str:
     return engage.caption_question(clip_data(clip).get("question", ""))
 
 
+VOICE_LINE = "Commentaire lu par une voix de synthèse"
+
+
+def spoken_comment(clip: Clip) -> bool:
+    return bool(clip_data(clip).get("comment_text"))
+
+
 def description(clip: Clip, video: Video) -> tuple[str, list[str]]:
     s = get_settings()
     if news.is_news(video):  # vidéo d'actu : source et crédits des images au lieu du streamer
@@ -518,6 +525,8 @@ def description(clip: Clip, video: Video) -> tuple[str, list[str]]:
         lines += extra + [""]
     if name:
         lines += [f"🎮 Streamer : {name}", f"👉 Sa chaîne : {channel}", ""]
+    if spoken_comment(clip):
+        lines += [f"🎙️ {VOICE_LINE}", ""]
     lines += [f"Extrait de : {video.title}", video.url, "", " ".join("#" + t for t in tags_)]
     return "\n".join(lines), tags_
 
@@ -574,6 +583,8 @@ def tiktok_caption(clip: Clip, desc: str, tags: list[str]) -> str:
         cap += "\n\n" + TIKTOK_CTA
     if who:
         cap += f"\n\nCrédit : {who}"
+    if info.get("comment_text"):
+        cap += f"\n{VOICE_LINE}"
     return cap
 
 

@@ -14,6 +14,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{font},74,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,70,70,{sub_v},1
+Style: Voix,{font},66,&H0000E5FF,&H0000E5FF,&H00000000,&H80000000,-1,-1,0,0,100,100,0,0,1,5,2,2,70,70,{sub_v},1
 Style: Part,{font},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,2,8,60,60,{part_v},1
 Style: Hook,{font},64,&H00000000,&H00000000,&H00FFFFFF,&H00FFFFFF,-1,0,0,0,100,100,0,0,3,18,0,8,90,90,{hook_v},1
 Style: Ask,{font},70,&H00000000,&H00000000,&H0000D7FF,&H0000D7FF,-1,0,0,0,100,100,0,0,3,20,0,5,90,90,0,1
@@ -157,7 +158,8 @@ def build_ass(segments: list[dict], a: float, b: float, font: str, part_label: s
               hook: str = "", hook_seconds: float = 0, hook_in_ass: bool = True, top: int = 0,
               pieces: list[tuple[float, float]] | None = None, end_text: str = "",
               end_seconds: float = 3.5, keywords: bool = True, pop: bool = False, cta: str = "",
-              cta_seconds: float = 3.0, sub_v: int = 540, source: str = "", source_from: float = 0) -> str:
+              cta_seconds: float = 3.0, sub_v: int = 540, source: str = "", source_from: float = 0,
+              voice: list | None = None) -> str:
     """hook_in_ass=False : l'accroche est rendue à part en image (emojis couleur), on garde juste la place.
 
     top : décalage vers le bas de l'accroche et de « Partie x/y » (format split : sous la facecam).
@@ -167,7 +169,8 @@ def build_ass(segments: list[dict], a: float, b: float, font: str, part_label: s
     pop : chaque groupe de mots apparaît avec un petit rebond.
     cta : appel à s'abonner (pastille rouge sous les sous-titres) pendant les `cta_seconds` dernières secondes.
     sub_v : marge du bas des sous-titres (540 : vers 70 % de la hauteur ; style magazine : jonction jeu / facecam).
-    source : petite ligne en haut (« titre du live » (stream Untel)) à partir de `source_from` s."""
+    source : petite ligne en haut (« titre du live » (stream Untel)) à partir de `source_from` s.
+    voice : phrases de la voix off (commentary.Line) : ses sous-titres, en jaune, remplacent ceux du streamer."""
     pieces = pieces or [(a, b)]
     dur = sum(y - x for x, y in pieces)
     hl = hook_lines(hook) if hook else []
@@ -189,11 +192,20 @@ def build_ass(segments: list[dict], a: float, b: float, font: str, part_label: s
         txt = NL.join(_escape(x) for x in hook_lines(cta, per_line=20, max_lines=2))
         lines.append(f"Dialogue: 4,{ts(dur - cta_seconds)},{ts(dur)},Cta,,0,0,0,,"
                      rf"{{\fad(120,0)\t(0,160,\fscx112\fscy112)\t(160,300,\fscx100\fscy100)}}{txt}")
-    groups = [g for ws in words_in_pieces(segments, pieces) for g in group_words(ws)]
+    voice = voice or []
+    heard = lambda w: not any(v.start - 0.15 < (w["start"] + w["end"]) / 2 < v.end + 0.15 for v in voice)  # noqa: E731
+    for v in voice:
+        parts = group_words(v.words, max_words=4, max_chars=24)
+        for i, g in enumerate(parts):
+            until = parts[i + 1][0]["start"] if i + 1 < len(parts) else v.end
+            lines.append(f"Dialogue: 0,{ts(g[0]['start'])},{ts(min(until, dur))},Voix,,0,0,0,,"
+                         + " ".join(_escape(w["word"]) for w in g))
+    groups = [g for ws in words_in_pieces(segments, pieces) for g in group_words([w for w in ws if heard(w)])]
     for gi, g in enumerate(groups):
         g_end = g[-1]["end"]
         if gi + 1 < len(groups):
             g_end = min(max(g_end, groups[gi + 1][0]["start"]), g_end + 0.5)
+        g_end = min([g_end] + [v.start for v in voice if v.start >= g[0]["start"]])
         for i, w in enumerate(g):
             start = w["start"] if i else g[0]["start"]
             end = g[i + 1]["start"] if i + 1 < len(g) else g_end

@@ -463,6 +463,38 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
         return None
 
 
+COMMENT = """Tu es la voix off d'une chaîne française de clips GTA 6. Tu racontes et commentes la scène pour quelqu'un
+qui arrive sans contexte, comme un pote qui la regarde avec lui.
+Streamer : {streamer}
+Titre du clip : « {title} »
+Ce qui est dit, phrase par phrase (transcription automatique, avec des erreurs possibles) :
+{text}
+
+Écris 3 phrases à dire à l'oral, au présent, en français simple et correct :
+- "intro" (8 à 16 mots) : qui joue et dans quelle situation il est, sans dévoiler la fin ;
+- "milieu" (6 à 14 mots) : ta réaction ou une explication sur ce qui vient de se passer ; "apres" est le numéro de la
+  phrase juste après laquelle tu la dis ;
+- "fin" (8 à 16 mots) : ton avis à toi sur son choix ou sa réaction (bien joué ou non, et pourquoi).
+Règles : aucun nom, lieu, chiffre ou événement qui n'est pas dans le texte ; ne répète pas ses phrases ; rien de
+vulgaire, pas d'emoji, de hashtag ni de guillemets. Tu n'as pas vu l'image : si le texte ne permet pas de comprendre la
+scène, laisse "intro" vide.
+Réponds UNIQUEMENT en JSON : {{"intro": "<phrase>", "milieu": "<phrase>", "apres": <n° de phrase>, "fin": "<phrase>"}}"""
+
+
+def commentary(text: str, title: str, streamer: str, timeout: float = 180) -> dict:
+    """Commentaire d'un clip en 3 phrases (voir app/pipeline/commentary.py), {} si l'IA ne répond pas ou mal."""
+    if provider() != "ollama" or not text.strip():
+        return {}
+    try:
+        m = re.search(r"\{.*\}", _ask_ollama(COMMENT.format(text=text[:4000], title=title, streamer=streamer or "inconnu"),
+                                               timeout=timeout, max_tokens=250, temperature=0.6) or "", re.S)
+        data = json.loads(m.group(0)) if m else {}
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        log.warning("Commentaire IA impossible : %s", e)
+        return {}
+
+
 CAPTION = """Voici ce que dit un streamer pendant un moment de son live GTA 6 (transcription automatique, avec des
 erreurs possibles) :
 « {text} »

@@ -20,8 +20,8 @@ from sqlmodel import select
 from .. import db, experiments, learning
 from ..config import get_settings
 from ..models import Clip, ClipInfo, Post, Source, Video, now
-from . import (budget, chat, dedupe, engage, facecam, highlights, hook, llm, media, render, sponsor, style, subtitles,
-               transcribe)
+from . import (budget, chat, commentary, dedupe, engage, facecam, highlights, hook, llm, media, render, sponsor,
+               style, subtitles, transcribe)
 
 log = logging.getLogger(__name__)
 # Mis à vrai par le worker quand il s'arrête (mise à jour…) : le traitement s'interrompt proprement
@@ -660,6 +660,16 @@ def citation_title(video: Video, m, exp: dict) -> str:
     return "citation"
 
 
+def comment(video: Video, m, segments: list[dict], a: float, b: float, teaser, body: list, out: Path) -> list:
+    """Voix off de ce clip ([] si elle est impossible : l'essai ne doit jamais empêcher un montage)."""
+    try:
+        return commentary.build(segments, a, b, teaser, body, hook.strip_emojis(m.title),
+                                m.features.get("streamer") or streamer_name(video), m.features.get("peak"), out)
+    except Exception as e:
+        log.warning("Voix de commentaire impossible, clip monté sans : %s", e)
+        return []
+
+
 def exp_of(exp: dict, react_zoom: bool, opened: str) -> dict:
     """Versions réellement utilisées pour ce Short (enregistrées pour l'apprentissage)."""
     out = {**exp, "zoom": "on" if react_zoom else "off"}
@@ -728,6 +738,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
             t_i, body, punch, react_zoom = None, [(a, b)], None, False
             opened = opening if i == 1 else ""  # l'accroche ne concerne que la 1re partie
             thumb, thumb_wide, frame0 = "", "", False
+            voice = []
             try:
                 hook_text = (m.hook or m.title) if s.hook_title else ""
                 if opened == "question":
@@ -756,6 +767,11 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                     if thumb and s.thumb_first_frame:  # 1re image du Short = miniature (1/30 s, invisible à l'œil)
                         dress.extras.append((thumb, 0, 0.0, FRAME0, False))
                         frame0 = True
+                if i == 1 and not label and commentary.wanted(group):
+                    voice = comment(video, m, segments, a, b, t_i, body, out)
+                    exp.pop("comment", None)  # voix prévue mais impossible sur ce clip : il ne compte dans aucun camp
+                    if voice:
+                        exp["comment"] = "on"
                 ass_hook = "" if dress.title else hook_text
                 hook_secs = s.title_seconds if mag else s.hook_seconds
                 try:
@@ -765,12 +781,15 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                               pieces=pieces if len(pieces) > 1 else None,
                                               end_text=end_text, end_seconds=s.end_seconds,
                                               keywords=keywords, pop=pop, cta=cta, sub_v=dress.sub_v,
-                                              source=dress.source, source_from=dress.source_from)
+                                              source=dress.source, source_from=dress.source_from, voice=voice)
                     render.render(src, a, b, ass, out, png, s.hook_seconds, cam, t_i, body if len(body) > 1 else None,
-                                  punch, s.progress_bar, extras=dress.extras)
+                                  punch, s.progress_bar, extras=dress.extras, **({"voice": voice} if voice else {}))
                 except RuntimeError as e:
-                    if not (t_i or len(body) > 1 or punch or s.progress_bar or len(dress.extras) > 1):
+                    if not (t_i or len(body) > 1 or punch or s.progress_bar or len(dress.extras) > 1 or voice):
                         raise
+                    if voice:
+                        voice = []
+                        exp.pop("comment", None)
                     log.warning("Montage dynamique impossible (%s), rendu simple.", str(e)[-200:])
                     t_i, body, punch, react_zoom = None, [(a, b)], None, False
                     if opened in ("pic", "zoom"):
@@ -787,6 +806,8 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                 status, err = "failed", str(e)
             else:
                 status, err = "ready", ""
+            finally:
+                commentary.clean(out)
             wide = (render_wide_master(src, out, body, segments)
                     if status == "ready" and i == 1 and variant != "youtube" else "")
             title = m.title + (f" ({label.lower()})" if label else "")
@@ -804,6 +825,7 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "thumb": thumb if status == "ready" else "",
                                                   "thumb_wide": thumb_wide if status == "ready" else "",
                                                   "thumb_frame0": frame0 and status == "ready",
+                                                  **({"comment_text": " ".join(v.text for v in voice)} if voice else {}),
                                                   "wide": wide, "cam": cam.as_dict() if cam is not None else None,
                                                   "wide_peak": highlights.out_time(body, m.features["peak"])
                                                   if wide and m.features.get("peak") is not None else None,
