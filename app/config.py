@@ -261,6 +261,10 @@ class Settings(BaseSettings):
     quality_days: float = 7
     quality_min_ref: int = 12  # clips de référence nécessaires avant d'appliquer le seuil relatif
     polish: bool = True  # avant l'envoi, l'IA relit le clip avec ce qu'elle a appris : 2e avis, titre et question revus
+    polish_before_render: bool = True  # relecture faite avant le montage : un moment recalé n'est pas monté
+    # Moments montés par jour (0 = tous) : les meilleurs des dernières 48 h seulement. ~15 envois par jour et par
+    # plateforme : monter 350 moments par jour (22/12) remplissait le disque et faisait abandonner des lives
+    render_per_day: int = 40
     polish_per_run: int = 4  # clips relus par passage du tri (toutes les 10 min)
     topic_only: bool = True  # ne publie automatiquement que les clips sur GTA (la chaîne reste dans sa niche)
     queue_max_hours: float = 36  # clip en attente depuis plus longtemps : retiré de la file (plus d'actualité)
