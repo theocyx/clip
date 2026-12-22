@@ -25,8 +25,8 @@ def test_paused_platform_keeps_clips_pending(monkeypatch):
     sent = []
     monkeypatch.setattr(worker, "connected", lambda p: True)
     monkeypatch.setattr(worker, "can_post", lambda s, p: True)
-    monkeypatch.setitem(worker.PUBLISHERS, "tiktok", lambda clip, d, t: sent.append("tiktok") or "id")
-    monkeypatch.setitem(worker.PUBLISHERS, "youtube", lambda clip, d, t: sent.append("youtube") or "id")
+    monkeypatch.setitem(worker.PUBLISHERS, "tiktok", lambda clip, d, t, **_: sent.append("tiktok") or "id")
+    monkeypatch.setitem(worker.PUBLISHERS, "youtube", lambda clip, d, t, **_: sent.append("youtube") or "id")
 
     platforms.set_enabled("tiktok", False)
     platforms.set_enabled("youtube", True)

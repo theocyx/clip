@@ -6,11 +6,13 @@ from __future__ import annotations
 import os
 import time
 import urllib.parse
+import uuid
 
 import httpx
 
 from ..config import get_settings
 from . import creds
+from .errors import RateLimited, Transient, Uncertain, is_limit
 
 API = "https://open.tiktokapis.com/v2"
 SCOPES = "user.info.basic,video.publish,video.upload"
@@ -60,7 +62,7 @@ def zernio_account(http: httpx.Client | None = None) -> dict:
     try:
         r = http.get(f"{ZERNIO}/accounts", headers=_zernio_headers())
         if r.status_code >= 400:
-            raise RuntimeError(f"Zernio : HTTP {r.status_code} {r.text[:300]}")
+            raise _refused(r, "Zernio")
         accounts = [a for a in r.json().get("accounts") or [] if a.get("platform") == "tiktok"]
     finally:
         if own:
@@ -76,9 +78,60 @@ def _zernio_tiktok(post: dict) -> dict:
     return next((p for p in post.get("platforms") or [] if p.get("platform") == "tiktok"), {})
 
 
-def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
+def _refused(r: httpx.Response, what: str, data: dict | None = None) -> Exception:
+    """Erreur adaptée à une réponse HTTP refusée : plafond / trop de requêtes, panne du service, ou vrai refus."""
+    data = data or {}
+    msg = f"{what} : HTTP {r.status_code} {str(data.get('error') or data.get('message') or r.text)[:300]}"
+    if r.status_code == 429:
+        wait = str((getattr(r, "headers", None) or {}).get("retry-after") or "")
+        details = data.get("details") if isinstance(data.get("details"), dict) else {}
+        wait = wait if wait.isdigit() else str(details.get("retryAfterSeconds") or "")
+        return RateLimited(msg, float(wait) if wait.isdigit() else 0)
+    return Transient(msg) if r.status_code >= 500 else RuntimeError(msg)
+
+
+def zernio_state(pid: str) -> str:
+    """État TikTok d'un post Zernio ("published", "failed", "publishing"…), "" si inconnu."""
+    with httpx.Client(timeout=30) as http:
+        r = http.get(f"{ZERNIO}/posts/{pid}", headers=_zernio_headers())
+    if r.status_code >= 400:
+        return ""
+    post = r.json().get("post") or {}
+    return _zernio_tiktok(post).get("status") or post.get("status") or ""
+
+
+def _zernio_create(http, body: dict, key: str) -> dict:
+    """Crée le post (POST /posts) et renvoie la réponse. key : identifie l'envoi chez Zernio pendant 24 h : la même
+    demande refaite après une coupure ou un redémarrage renvoie le post d'origine au lieu d'en publier un 2e."""
+    for n in range(4):
+        headers = _zernio_headers()
+        if key:
+            headers["Idempotency-Key"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}#{n}"))
+        r = http.post(f"{ZERNIO}/posts", headers=headers, json=body, timeout=900)
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
+        details = data.get("details") if isinstance(data.get("details"), dict) else {}
+        if r.status_code == 409:
+            if details.get("existingPostId"):  # déjà publié ou en cours : on suit ce post-là
+                return {"post": {"_id": details["existingPostId"]}}
+            raise Transient(f"Zernio : envoi précédent encore en cours ({str(data.get('error') or r.text)[:200]})")
+        post = data.get("post") or {}
+        if r.status_code >= 400 and not post:
+            raise _refused(r, "Zernio", data)
+        replayed = r.status_code == 200 and "idempotent" in str(data.get("message") or "").lower()
+        status = _zernio_tiktok(post).get("status") or post.get("status")
+        if not (replayed and status in ("failed", "cancelled")):
+            break  # sinon : l'essai précédent a échoué pour de bon, il faut une nouvelle clé pour réessayer
+    return data
+
+
+def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90, on_created=None,
+            key: str = "") -> str:
     """Envoi direct (URL présignée) puis publication immédiate, suivi jusqu'à ~15 min.
-    Renvoie l'identifiant du post Zernio (sert ensuite à relever les stats)."""
+    Renvoie l'identifiant du post Zernio (sert ensuite à relever les stats). on_created(id) : appelé dès que le post
+    existe, avant le suivi (un redémarrage pendant le suivi ne doit pas renvoyer la vidéo)."""
     s = get_settings()
     headers = _zernio_headers()
     with httpx.Client(timeout=120) as http:
@@ -87,26 +140,22 @@ def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int =
                       json={"filename": os.path.basename(path), "contentType": "video/mp4",
                             "size": os.path.getsize(path)})
         if r.status_code >= 400:
-            raise RuntimeError(f"Zernio envoi : HTTP {r.status_code} {r.text[:300]}")
+            raise _refused(r, "Zernio envoi")
         media = r.json()
         with open(path, "rb") as f:
             up = http.put(media["uploadUrl"], content=f.read(), headers={"Content-Type": "video/mp4"}, timeout=900)
         if up.status_code >= 300:
-            raise RuntimeError(f"Zernio envoi du fichier : HTTP {up.status_code} {up.text[:200]}")
+            raise _refused(up, "Zernio envoi du fichier")
         body = {"content": title[:2200], "mediaItems": [{"type": "video", "url": media["publicUrl"]}],
                 "platforms": [{"platform": "tiktok", "accountId": account}], "publishNow": True,
                 "tiktokSettings": {"privacyLevel": s.zernio_privacy, "allowComment": True, "allowDuet": True,
                                    "allowStitch": True, "contentPreviewConfirmed": True,
                                    "expressConsentGiven": True, "videoCoverTimestampMs": max(0, int(cover_ms))}}
-        r = http.post(f"{ZERNIO}/posts", headers=headers, json=body, timeout=900)
-        try:
-            data = r.json()
-        except ValueError:
-            data = {}
+        data = _zernio_create(http, body, key)
         post = data.get("post") or {}
-        if r.status_code >= 400 and not post:
-            raise RuntimeError(f"Zernio : HTTP {r.status_code} {(data.get('error') or data.get('message') or r.text)[:300]}")
         pid = post.get("_id")
+        if pid and on_created:
+            on_created(str(pid))
         for i in range(tries + 1):
             tk = _zernio_tiktok(post)
             status = tk.get("status") or post.get("status")
@@ -115,18 +164,21 @@ def _zernio(path: str, title: str, cover_ms: int, wait: float = 10, tries: int =
                 # définitif de la vidéo, et les stats Zernio ne le reconnaissent pas
                 return str(pid or tk.get("platformPostId"))
             if status in ("failed", "cancelled"):
-                err = tk.get("errorMessage") or data.get("error") or status
-                raise RuntimeError(f"Zernio TikTok : {err}")
+                err = str(tk.get("errorMessage") or data.get("error") or status)
+                raise (RateLimited if is_limit(err) else RuntimeError)(f"Zernio TikTok : {err}")
             if not pid or i == tries:
                 break
             time.sleep(wait)
-            g = http.get(f"{ZERNIO}/posts/{pid}", headers=headers)
-            data = g.json() if g.status_code < 400 else {}
+            try:
+                g = http.get(f"{ZERNIO}/posts/{pid}", headers=headers)
+                data = g.json() if g.status_code < 400 else {}
+            except (httpx.TransportError, ValueError):  # suivi coupé : le post existe, on continue de le suivre
+                data = {}
             post = data.get("post") or post
     return str(pid or "zernio")
 
 
-def _uploadpost(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90) -> str:
+def _uploadpost(path: str, title: str, cover_ms: int, wait: float = 10, tries: int = 90, on_created=None) -> str:
     """Envoi asynchrone puis suivi de l'état (jusqu'à ~15 min). Renvoie l'identifiant de la vidéo TikTok."""
     s = get_settings()
     headers = {"Authorization": f"Apikey {s.uploadpost_api_key}"}
@@ -135,20 +187,29 @@ def _uploadpost(path: str, title: str, cover_ms: int, wait: float = 10, tries: i
             "async_upload": "true"}
     with httpx.Client(timeout=120) as http:
         with open(path, "rb") as f:
-            r = http.post(f"{UPLOADPOST}/upload", headers=headers, data=data,
-                          files={"video": (os.path.basename(path), f, "video/mp4")}, timeout=900)
+            try:
+                r = http.post(f"{UPLOADPOST}/upload", headers=headers, data=data,
+                              files={"video": (os.path.basename(path), f, "video/mp4")}, timeout=900)
+            except (httpx.ReadError, httpx.ReadTimeout, httpx.RemoteProtocolError) as e:  # reçue, réponse perdue
+                raise Uncertain(f"Upload-Post : connexion coupée pendant la publication ({type(e).__name__}), "
+                                "vérifie sur TikTok si la vidéo est en ligne avant de la renvoyer") from e
         try:
             body = r.json()
         except ValueError:
             body = {}
         if r.status_code >= 400 or body.get("success") is False:
-            raise RuntimeError(f"Upload-Post : HTTP {r.status_code} {(body.get('message') or r.text)[:300]}")
+            raise _refused(r, "Upload-Post", body)
         rid = body.get("request_id")
         if not rid:
             return str(body.get("post_id") or "uploadpost")
+        if on_created:
+            on_created(str(rid))
         for _ in range(tries):
             time.sleep(wait)
-            st = http.get(f"{UPLOADPOST}/uploadposts/status", headers=headers, params={"request_id": rid}).json()
+            try:
+                st = http.get(f"{UPLOADPOST}/uploadposts/status", headers=headers, params={"request_id": rid}).json()
+            except (httpx.TransportError, ValueError):
+                continue
             res = next((x for x in st.get("results") or [] if x.get("platform") == "tiktok"), {})
             if st.get("status") == "completed" or res.get("status") == "completed" or res.get("success") is True:
                 return str(res.get("platform_post_id") or body.get("post_id") or rid)
@@ -213,16 +274,19 @@ def _check(r: httpx.Response) -> dict:
     data = r.json()
     err = data.get("error", {})
     if err.get("code") not in (None, "ok"):
-        raise RuntimeError(f"TikTok : {err.get('code')} – {err.get('message')}")
+        msg = f"TikTok : {err.get('code')} – {err.get('message')}"
+        raise (RateLimited if is_limit(msg) else RuntimeError)(msg)
     return data.get("data", {})
 
 
-def upload(path: str, title: str, cover_ms: int = 1000) -> str:
-    """cover_ms : image de couverture (0 = 1re image, la miniature dessinée en style magazine)."""
+def upload(path: str, title: str, cover_ms: int = 1000, on_created=None, key: str = "") -> str:
+    """cover_ms : image de couverture (0 = 1re image, la miniature dessinée en style magazine).
+    on_created(id) : appelé dès que la publication existe, avant d'attendre qu'elle soit en ligne.
+    key : identifiant stable de l'envoi, contre les doublons (Zernio)."""
     if via_zernio():
-        return _zernio(path, title, cover_ms)
+        return _zernio(path, title, cover_ms, on_created=on_created, key=key)
     if via_uploadpost():
-        return _uploadpost(path, title, cover_ms)
+        return _uploadpost(path, title, cover_ms, on_created=on_created)
     s = get_settings()
     headers = {"Authorization": f"Bearer {_access_token()}", "Content-Type": "application/json; charset=UTF-8"}
     size = os.path.getsize(path)
@@ -253,6 +317,8 @@ def upload(path: str, title: str, cover_ms: int = 1000) -> str:
                     "Content-Range": f"bytes {start}-{start + length - 1}/{size}"}, timeout=600)
                 if r.status_code not in (200, 201, 206):
                     raise RuntimeError(f"TikTok envoi morceau {i}: HTTP {r.status_code} {r.text[:200]}")
+        if on_created:
+            on_created(str(publish_id))
 
         for _ in range(60):  # jusqu'à ~10 min
             time.sleep(10)

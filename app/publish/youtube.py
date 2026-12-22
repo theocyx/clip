@@ -376,5 +376,22 @@ def _upload(path: str, title: str, description: str, tags: list[str], shorts: bo
                              media_body=MediaFileUpload(path, mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True))
     resp = None
     while resp is None:
-        _, resp = req.next_chunk()
+        # num_retries : une coupure de quelques secondes reprend l'envoi au même octet au lieu de tout renvoyer
+        _, resp = req.next_chunk(num_retries=5)
     return resp["id"]
+
+
+def find_upload(title: str, limit: int = 10) -> str:
+    """Id d'une vidéo déjà en ligne qui porte exactement ce titre parmi les derniers envois de la chaîne, "" sinon
+    (2 unités de quota). Sert quand un envoi a été coupé (redémarrage, réseau) : l'a-t-on déjà envoyée ?"""
+    yt = _yt()
+    items = _call(yt.channels().list(part="contentDetails", mine=True)).get("items", [])
+    uploads = items[0]["contentDetails"]["relatedPlaylists"]["uploads"] if items else ""
+    if not uploads:
+        return ""
+    want = _yt_text(title, 400)[:100].strip()
+    for it in _call(yt.playlistItems().list(part="snippet", playlistId=uploads, maxResults=limit)).get("items", []):
+        sn = it.get("snippet", {})
+        if sn.get("title", "").strip() == want:
+            return sn.get("resourceId", {}).get("videoId", "")
+    return ""

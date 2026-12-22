@@ -162,7 +162,7 @@ def test_tiktok_cover_is_first_frame_when_thumbnail_baked(monkeypatch):
     from app import worker
 
     got = {}
-    monkeypatch.setattr(worker.tiktok, "upload", lambda path, title, cover_ms=1000: got.update(cover=cover_ms) or "id")
+    monkeypatch.setattr(worker.tiktok, "upload", lambda path, title, cover_ms=1000, **_: got.update(cover=cover_ms) or "id")
     monkeypatch.setattr(worker, "tiktok_caption", lambda c, d, t: "x")
     clip = SimpleNamespace(id=1, path="c.mp4")
     monkeypatch.setattr(worker, "clip_data", lambda c: {"thumb_frame0": True})
