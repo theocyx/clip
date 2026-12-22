@@ -286,6 +286,9 @@ def boost(kind: str) -> float:
 SOURCES_KEY = "source_scores"
 
 
+SOURCE_PRIOR = 2  # Shorts « normaux » supposés en plus de ceux mesurés, par streamer
+
+
 def compute_source_scores(perf: dict[int, float] | None = None) -> dict[str, dict]:
     """{source_id: {"name", "perf", "n"}} : performance moyenne (0-1) des clips mesurés de chaque streamer."""
     from . import learning
@@ -298,25 +301,27 @@ def compute_source_scores(perf: dict[int, float] | None = None) -> dict[str, dic
         rows = s.exec(select(Clip.id, Video.source_id).join(Video, Video.id == Clip.video_id)
                       .where(col(Clip.id).in_(list(perf)))).all()
         names = {x.id: x.name for x in s.exec(select(Source)).all()}
-    views = learning.views_at_age()
+    views, relative = learning.views_at_age(), learning.relative_views()
     by: dict[int, list[float]] = {}
     seen: dict[int, list[int]] = {}
+    rel: dict[int, list[float]] = {}
     for cid, sid in rows:
         if sid:
             by.setdefault(sid, []).append(perf[cid])
             if cid in views:
                 seen.setdefault(sid, []).append(views[cid])
-    every = [v for vs in seen.values() for v in vs]
-    overall = float(np.median(every)) if every else 0.0
+                rel.setdefault(sid, []).append(relative.get(cid, 1.0))
     out = {}
     for sid, v in by.items():
         entry = {"name": names.get(sid, ""), "perf": round(float(np.mean(v)), 3), "n": len(v)}
         vs = seen.get(sid, [])
         if vs:
             entry["views"] = int(np.median(vs))
-            if len(vs) >= 3 and overall > 0:
-                # streamer dont les Shorts font 2× plus de vues que la médiane → ×1,4 dans la file (borné 0,6-1,6)
-                entry["factor"] = round(float(np.clip((max(entry["views"], 1) / overall) ** 0.5, 0.6, 1.6)), 2)
+            if len(vs) >= 3:
+                # vues comparées aux Shorts de la même période et de la même plateforme, avec prudence tant que le
+                # streamer a peu de Shorts : 2× la normale → ×1,2 avec 3 Shorts, ×1,35 avec 20 (borné 0,6-1,6)
+                gain = float(np.log(max(np.median(rel[sid]), 0.01))) * len(vs) / (len(vs) + SOURCE_PRIOR)
+                entry["factor"] = round(float(np.clip(np.exp(0.5 * gain), 0.6, 1.6)), 2)
         out[str(sid)] = entry
     return out
 

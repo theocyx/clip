@@ -122,3 +122,34 @@ def test_source_factor_ranks_queue(monkeypatch):
     assert worker.rank(c, vm) > worker.rank(c, vs)
     monkeypatch.setattr(get_settings(), "source_priority", False)
     assert growth.source_factor(ids["Michou"]) == 1.0
+
+
+def test_views_compared_within_the_same_period():
+    """Un streamer publié pendant une bonne semaine n'est pas meilleur : ses vues sont comparées à celles des
+    Shorts de la même période (les vues de toute la chaîne montent et retombent)."""
+    _cleanup()
+    # vieille période forte (médiane ~2 000), période récente faible (~200) : Ancien est moyen, Récent fait le double
+    ids = seed([("Ancien", 40, 2000 + i, 40, "split") for i in range(6)]
+               + [("Banal", 40, 2100 + i, 40, "split") for i in range(6)], days_ago=20)
+    ids |= seed([("Recent", 40, 400 + i, 40, "split") for i in range(5)]
+                + [("Banal", 40, 200 + i, 40, "split") for i in range(8)], days_ago=5)
+    rel, views = learning.relative_views(), learning.views_at_age()
+    by = {v: rel[c] for c, v in views.items()}
+    assert 0.9 < by[2000] < 1.1 and by[400] > 1.8
+    platforms._put(growth.SOURCES_KEY, json.dumps(growth.compute_source_scores(), ensure_ascii=False))
+    assert growth.source_factor(ids["Recent"]) > 1.2 > 1.05 > growth.source_factor(ids["Ancien"])
+    perf = learning.performances()
+    pick = {v: perf[c] for c, v in views.items()}
+    assert pick[404] > pick[2005]
+    platforms._put(growth.SOURCES_KEY, None)
+
+
+def test_durations_not_confused_with_platforms(monkeypatch):
+    """YouTube reçoit 30-45 s et TikTok > 1 min : l'écart de vues entre plateformes n'est pas un effet de la durée."""
+    rows = [{"title": "t", "duration": 40, "views": 900, "relative": 1.0} for _ in range(10)] \
+        + [{"title": "t", "duration": 65, "views": 100, "relative": 1.0} for _ in range(10)]
+    monkeypatch.setattr(get_settings(), "learn_min_clips", 5)
+    assert not any(f.startswith("Durée") for f in learning.playbook(rows)[0])
+    for r in rows:
+        r["relative"] = None  # sans la correction, la différence paraissait énorme
+    assert any(f.startswith("Durée") for f in learning.playbook(rows)[0])
