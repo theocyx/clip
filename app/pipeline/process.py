@@ -20,7 +20,7 @@ from sqlmodel import select
 from .. import db, experiments, learning
 from ..config import get_settings
 from ..models import Clip, ClipInfo, Post, Source, Video, now
-from . import (chat, dedupe, engage, facecam, highlights, hook, llm, media, render, sponsor, style, subtitles,
+from . import (budget, chat, dedupe, engage, facecam, highlights, hook, llm, media, render, sponsor, style, subtitles,
                transcribe)
 
 log = logging.getLogger(__name__)
@@ -295,6 +295,10 @@ def recut_moment(m, moments: list, segments: list[dict], idx: list[int], choice:
     return highlights.text_between(segments, start, end)
 
 
+REVIEW_EXTRA = 3  # moments relus en plus du nombre de clips voulus, par vidéo ou morceau de live
+HOPELESS = 0.85  # valeur trop loin de la barre avant relecture (en part de la barre)
+
+
 def pool_factor(s) -> int:
     """Candidats notés = N × clips voulus : plus quand une IA rapide (IA en ligne, tour gaming) répond.
     Seule une IA en ligne qui a le droit de NOTER compte : le 18/12, un fournisseur à quota minuscule ou écarté par
@@ -303,6 +307,27 @@ def pool_factor(s) -> int:
     if llm.api_ready("rate"):
         return max(s.llm_pool_factor_api, s.llm_pool_factor)
     return s.llm_pool_factor_tower if llm.tower_llm() else s.llm_pool_factor
+
+
+def review(m, recent: list[str], guidance: str, ask: bool = True) -> tuple[str, bool]:
+    """Relecture par l'IA AVANT le montage (la même que celle du tri avant l'envoi, qui ne la refera pas) :
+    (raison du refus ou "", l'IA a répondu). ask=False : juste les notes déjà connues."""
+    from .. import curate
+    s, f = get_settings(), m.features
+    answered = ask
+    if ask and s.polish and s.polish_before_render and f.get("llm") is not None:
+        first = curate.final_note(f)
+        better = curate.polish(Clip(title=m.title), {**f, "hook": m.hook}, [t for t in recent if t != m.title], guidance)
+        answered = better is not None
+        if better:
+            better.pop("hook")
+            f.update(better)
+            if f.get("polished_title"):
+                recent[:] = [f["polished_title"] if t == m.title else t for t in recent]
+                m.title = f["polished_title"]
+            # le score du clip suit la note retenue (moyenne des 2 lectures)
+            m.score = max(0.0, m.score + learning.current()["llm_mix"] * (curate.final_note(f) - first) / 10)
+    return curate.note_reason(f, curate.base_min()), answered
 
 
 def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
@@ -391,8 +416,10 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
                           abs_start=dedupe.abs_time(video.created_at, video.is_live, m.start),
                           abs_end=dedupe.abs_time(video.created_at, video.is_live, m.end))
     kept, weak, floor = [], [], render_floor(tun)
+    good, refused, late = [], 0, 0  # valeurs des moments assez bons, recalés à la relecture, battus par la file
+    to_beat, ai_ok = budget.bar(), True
     for m in sorted(moments, key=lambda m: -m.score):
-        if len(kept) >= n or m.score < s.min_score:
+        if len(kept) >= n or m.score < s.min_score or refused + late >= n + REVIEW_EXTRA:
             break
         if m.features.get("mute"):
             continue
@@ -401,13 +428,30 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
             weak.append(note)  # pas assez bon pour être publié : inutile de le monter (une vidéo médiocre peut donner 0 clip)
             continue
         stop_if_stopping()
+        if budget.value(m.score, video.source_id) < to_beat * HOPELESS:
+            late += 1  # même une très bonne relecture ne suffirait pas : pas de question à l'IA
+            continue
+        # l'IA n'a pas répondu : on n'insiste pas pour cette vidéo, le tri relira avant l'envoi
+        why, ai_ok = review(m, recent, guidance, ask=ai_ok)
+        if why:
+            refused += 1
+            continue
+        worth = budget.value(m.score, video.source_id)
+        good.append(worth)
+        if worth < to_beat:
+            late += 1
+            continue
         if sponsor.on_screen(Path(video.path), m.start, m.end):  # « sponsorisé » écrit à l'écran
             continue
         kept.append(m)
+    budget.record(good)
     moments = kept
     if weak:
         log.info("%d moment(s) jugé(s) trop faibles par l'IA (< %g/10) : pas montés (notes : %s)", len(weak), floor,
                  ", ".join(f"{x:g}" for x in sorted(weak, reverse=True)))
+    if refused or late:
+        log.info("Pas montés : %d moment(s) recalé(s) à la relecture, %d moins bon(s) que ceux déjà en file", refused,
+                 late)
     if not moments:
         log.info("Vidéo « %s » : aucun moment assez bon, 0 clip", video.title)
     for m in moments:

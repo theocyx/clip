@@ -56,7 +56,8 @@ def normalize_channel_url(url: str) -> str:
 class _YdlLog:
     """Messages de yt-dlp. « Pas en live » est la réponse normale quand on vérifie si une chaîne diffuse :
     ce n'est pas une erreur (des dizaines de lignes rouges par minute dans les journaux sinon)."""
-    QUIET = ("not currently live", "will begin in", "Premieres in", "This live event will begin")
+    QUIET = ("not currently live", "will begin in", "Premieres in", "This live event will begin",
+             "does not have a streams tab", "does not have a videos tab")
 
     def debug(self, msg: str) -> None:
         pass

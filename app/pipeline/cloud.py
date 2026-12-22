@@ -128,6 +128,7 @@ class State:
     day: str = ""
     used: int = 0
     failed: int = 0
+    refused: int = 0  # refus « trop de requêtes » (429) de suite
     last_error: str = ""
     skip: dict[str, float] = field(default_factory=dict)  # modèles refusés à ce compte → jusqu'à quand les éviter
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -359,6 +360,11 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
             default = s.llm_api_pause  # modèle imposé absent, quota épuisé
         else:
             default = s.llm_api_busy_pause  # surcharge passagère (5xx, 408, 409) : on réessaie vite
+        if code == 429:
+            # OpenRouter annonce « Retry-After: 5 » même quota du jour épuisé (22/12 : 2 038 refus en 4 jours) :
+            # l'attente double à chaque refus de suite, jusqu'à 1 h
+            st.refused += 1
+            wait = max(wait or default, min(3600.0, 15.0 * 2 ** min(st.refused - 1, 8)) if st.refused > 1 else 0.0)
         _pause(p, wait or default, f"HTTP {code}")
     r.raise_for_status()
     data = r.json()
@@ -373,6 +379,7 @@ def _ask_one(p: Provider, prompt: str, timeout: float, max_tokens: int | None, j
                 log.info("IA en ligne %s : %d question(s) le %s", p.label, st.used, st.day)
             st.day, st.used = today, 0
         st.used += 1
+        st.refused = 0
     return content
 
 

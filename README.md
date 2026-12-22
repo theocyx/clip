@@ -218,6 +218,7 @@ Analyser des vidéos modèles (planches d'images + rythme du montage, rangées d
 | `QUIET_HOURS` | aucun envoi à ces heures, même en mode GTA 6 | 1-8 |
 | `PUBLISH_MIN_LLM` / `TOPIC_ONLY` / `QUEUE_MAX_HOURS` | tri de la file : note IA minimum (revérifiée juste avant chaque envoi), GTA seulement, fraîcheur max (h) | 8 / true / 36 |
 | `PUBLISH_TOP_PCT` / `QUALITY_DAYS` | seuil strict : seuls les N % meilleurs clips des derniers jours partent tout seuls | 20 / 7 |
+| `RENDER_PER_DAY` / `POLISH_BEFORE_RENDER` | seuls les N meilleurs moments d'une journée sont montés, après la relecture de l'IA (avant : ~350 moments montés par jour pour ~15 envois) ; 0 = tous | 40 / true |
 | `POLISH` | avant l'envoi, l'IA relit chaque clip retenu avec les leçons des stats (2e avis, titre, question) ; aucun clip ne part sans cette relecture (après 3 relectures ratées, il part sur sa 1re note) | true |
 | `REVIEW_AGE_HOURS` / `BURST_MINUTES` | analyse de chaque Short publié à cet âge / écart sous lequel un envoi compte comme rafale | 24 / 20 |
 | `AUTO_PUBLISH` | publier sans validation | true |
