@@ -333,6 +333,11 @@ class Settings(BaseSettings):
     news_script_steps: bool = True  # écriture en 3 étapes : faits dans l'ordre → récit libre → mise en forme
     news_writer_model: str = "qwen3.5:9b"  # modèle plus fort pour écrire le récit (vide = le modèle habituel)
     news_llm_timeout: float = 1200  # s : l'IA est partagée avec l'analyse des clips, la réponse peut attendre
+    # Voix qui raconte et commente la scène sur une part des clips (essai du 22/12, voir app/pipeline/commentary.py)
+    comment_share: float = 0.25  # 1 clip sur 4 ; 0 = aucun, 1 = tous
+    comment_voice: str = "fr-FR-RemyMultilingualNeural"  # voix Edge (la voix Piper prend le relais si Edge ne répond pas)
+    comment_speed: float = 1.1
+    comment_duck: float = 0.2  # volume du live pendant que la voix parle (1 = pas baissé)
     # voix : edge (voix neuronale Microsoft gratuite, sans clé, très naturelle) ou piper (100 % locale, plus robotique)
     news_tts: str = "edge"
     news_edge_voice: str = "fr-FR-HenriNeural"  # voix d'actu (fr-FR-DeniseNeural, fr-FR-VivienneMultilingualNeural…)

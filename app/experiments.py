@@ -61,6 +61,9 @@ def factors(kind: str) -> dict[str, dict]:
             "title": {"label": "Style du titre", "variants": ["action", "citation"],
                       "default": s.clip_title_style if s.clip_title_style in ("action", "citation") else "action",
                       "ab": s.title_test_share},
+            # voix qui raconte et commente (COMMENT_SHARE des clips, tirage dans process.render_moments) : comparée ici,
+            # mais jamais généralisée toute seule, c'est au propriétaire de la chaîne de décider
+            "comment": {"label": "Voix qui commente", "variants": ["off", "on"], "default": "off", "manual": True},
             # accroche des 2 premières secondes : jugée sur la rétention (on reste ou on swipe) et les vues ;
             # varie à chaque clip tant qu'une ouverture manque de mesures, puis la meilleure est favorisée
             "opening": {"label": "Accroche des 2 premières secondes", "variants": list(OPENINGS),
@@ -177,6 +180,8 @@ def winner(spec: dict, vals: dict[str, list[float]]) -> str:
     """Version à utiliser : la version par défaut, sauf si une autre fait nettement mieux sur assez de vidéos."""
     need = need_for(spec)
     best = spec["default"]
+    if spec.get("manual"):
+        return best
     ref = vals.get(best, [])
     if len(ref) < need:
         return best
@@ -233,7 +238,7 @@ def choose(kind: str, rng: random.Random | None = None, perf: dict[int, float] |
             out[f] = rng.choice([v for v in others if counts[v] == least])
             log.info("Essai A/B (%s) : « %s » = %s", KINDS.get(kind, kind), spec["label"], label(out[f]))
             return out
-    testable = [f for f, spec in specs.items() if len(spec["variants"]) > 1 and not spec.get("bandit")]
+    testable = [f for f, spec in specs.items() if len(spec["variants"]) > 1 and not spec.get("bandit") and not spec.get("manual")]
     if testable and rng.random() < s.experiment_rate:
         f = rng.choice(testable)
         others = [v for v in specs[f]["variants"] if v != out[f]]
@@ -285,7 +290,15 @@ def insights(perf: dict[int, float] | None = None) -> list[str]:
         table = results(kind, perf)
         for f, spec in factors(kind).items():
             win = winner(spec, table.get(f, {}))
-            if win != spec["default"]:
+            if spec.get("manual"):
+                vals = table.get(f, {})
+                got = vals.get("on", [])
+                if min(len(got), len(vals.get("off", []))) >= need_for(spec):
+                    better = winner({**spec, "manual": False}, vals) == "on"
+                    out.append(f"{kind_label} : « {spec['label']} » "
+                               + ("fait nettement mieux" if better else "ne fait pas mieux")
+                               + f" que les clips sans ({len(got)} vidéos avec) : à toi de décider.")
+            elif win != spec["default"]:
                 got = table[f][win]
                 out.append(f"{kind_label} : « {spec['label']} » {label(win)} fait mieux que "
                            f"{label(spec['default'])} ({len(got)} vidéos) : adopté par défaut.")
