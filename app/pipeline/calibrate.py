@@ -26,6 +26,10 @@ log = logging.getLogger(__name__)
 
 KEY = "judge_calibration"
 KINDS = ("rate", "polish")
+# IA dont toutes les notes passées sont sans valeur : elles ne jugent plus, et leurs relectures sont ignorées (le 22/12,
+# le routeur « auto » de LLM.kiwi recopiait des bouts de la consigne au lieu de répondre)
+WORTHLESS = ("llmkiwi|auto",)
+MIN_CALIBRATED = 3  # autant d'IA en ligne calibrées : une nouvelle attend son calibrage avant de juger
 MAX_PUB = 0.25  # part de nos Shorts publiés prise pour de la pub : au-dessus, l'IA ne note jamais nos clips
 _cache: dict = {"at": 0.0, "data": {}}
 _lock = threading.Lock()
@@ -96,14 +100,20 @@ def usable(who: str, kind: str = "rate") -> bool:
     """Cette IA en ligne peut-elle noter (kind="rate") ou relire ("polish") les clips ? Non si son calibrage montre
     qu'elle ne distingue pas nos bons Shorts des mauvais ET qu'une autre IA les distingue. Si aucune ne les
     distingue (18/12 : aucune pour la note), toutes notent, chacune sur notre échelle : sinon tout retombait sur
-    l'IA du serveur, bien plus lente. Une IA qui prend nos Shorts pour de la pub (blind) ne note jamais."""
+    l'IA du serveur, bien plus lente. Une IA qui prend nos Shorts pour de la pub (blind) ne note jamais. Une IA pas
+    encore calibrée attend quand d'autres le sont : LLM.kiwi jugeait la production avec tout son quota, et son
+    calibrage, reporté 72 fois faute de quota, ne l'a jamais écartée."""
+    if who in WORTHLESS:
+        return False
     if not get_settings().llm_calib:
         return True
     data = load()
     if (data.get(f"{who}|rate") or {}).get("blind"):
         return False
     c = data.get(f"{who}|{kind}")
-    if not c or c.get("ok", True):
+    if not c:
+        return sum(k.endswith(f"|{kind}") and not k.startswith(("ollama|", "tower|")) for k in data) < MIN_CALIBRATED
+    if c.get("ok", True):
         return True
     return not any(v.get("ok", True) for k, v in data.items() if k.endswith(f"|{kind}"))
 

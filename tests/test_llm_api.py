@@ -453,3 +453,36 @@ def test_unreadable_answer_goes_to_the_next_ai(net):
     handlers["groq"] = lambda body: answer("je ne sais pas")
     assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 7
     assert posts(calls) == ["groq", "mistral"]  # avant : deux fois la même question à Groq, puis abandon
+
+
+GOOD = {"pub": False, "score": 7, "criteres": {"accroche": 7, "autonome": 7, "emotion": 7, "chute": 7}, "title": "T"}
+
+
+def test_ai_that_copies_the_instructions_is_ignored(net):
+    """Réponses réelles de LLM.kiwi le 22/12 : critères en mots, titre d'un de nos anciens clips."""
+    calls, _, handlers = net
+    lessons = "Titres / accroches de nos clips qui ont le plus marché :\n- « Sackzi rencontre des chats bleus » / « Oh »"
+    handlers["mistral"] = lambda body: answer(json.dumps(GOOD))
+    for bad in ({"criteres": {"accroche": "7 à 10 mots", "autonome": "0", "emotion": "drôle", "chute": "punchline"}},
+                {"title": "Sackzi rencontre des chats bleus"}):
+        cloud.reset()
+        calls.clear()
+        handlers["groq"] = lambda body, bad=bad: answer(json.dumps({**GOOD, "score": 6.2, **bad}))
+        assert llm.rate(HUNT, "GTA 6", "ollama", guidance=lessons)[0] == 7
+        assert llm.polish(HUNT, "Titre actuel du clip", guidance=lessons)[0] == 7
+        assert posts(calls) == ["groq", "mistral"] * 2 and cloud._state("groq").strikes == 2
+    # garder le titre actuel du clip est permis, même s'il figure dans la consigne
+    assert llm.polish(HUNT, "Sackzi rencontre des chats bleus", guidance=lessons)[0] == 6.6
+
+
+def test_ai_that_always_gives_the_same_note_is_ignored(net):
+    """Du 19 au 22/12, LLM.kiwi a relu 826 moments et donné 6,2 à 796 d'entre eux."""
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: answer('{"score": 6.2}')
+    notes = [llm.polish(f"{HUNT} {i}", "titre")[0] for i in range(cloud.SAME_NOTES + 2)]
+    assert notes == [6.2] * (cloud.SAME_NOTES - 1) + [7] * 3
+    assert not cloud.ready("polish") or cloud._state("groq").judge_off > time.time()
+    cloud.reset()
+    seq = iter([6.2] * 7 + [6.3] + [6.2] * 7)
+    handlers["groq"] = lambda body: answer(json.dumps({"score": next(seq)}))
+    assert [llm.polish(HUNT, "titre")[0] for _ in range(15)].count(7) == 0  # notes proches mais pas figées

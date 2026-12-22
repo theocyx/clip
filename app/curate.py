@@ -126,6 +126,16 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
     return ""
 
 
+def forget_bad_review(info: dict) -> dict:
+    """Infos sans leur relecture si l'IA qui l'a faite ne lisait pas les clips (calibrate.WORTHLESS) : le clip sera
+    relu. Le 22/12, 125 des 174 envois en attente étaient dans ce cas."""
+    from .pipeline import calibrate
+    if info.get("polish_by") not in calibrate.WORTHLESS:
+        return info
+    return {k: v for k, v in info.items() if k not in ("polished", "polish_score", "polish_raw", "polish_by",
+                                                       "polish_cal", "polish_shared")}
+
+
 def second_note(info: dict) -> float | None:
     """Note de relecture, seulement si elle est sur notre échelle (IA calibrée pour relire). Une relecture hors
     échelle est ignorée : le 18/12, le petit modèle local relisait avec une médiane de 5,5 (1re lecture : 7,4) et
@@ -178,7 +188,7 @@ def publish_block(post: Post, clip: Clip, video: Video, info: dict, keywords: st
     notés 7,1 à 7,5 publiés moins d'une minute après leur montage, sans 2e relecture, minimum 8)."""
     if post.error == FORCED:
         return ""  # relancé à la main : ton choix prime
-    cfg = get_settings()
+    cfg, info = get_settings(), forget_bad_review(info)
     why = reason(clip, video, info, keywords, None, base_min())
     if why:
         return why
@@ -257,7 +267,7 @@ def sibling_polish(s, clip: Clip, info: dict) -> dict | None:
     for other in s.exec(select(Clip).where(Clip.group == clip.group, Clip.id != clip.id)).all():
         row = s.get(ClipInfo, other.id)
         try:
-            data = json.loads(row.data) if row and row.data else {}
+            data = forget_bad_review(json.loads(row.data) if row and row.data else {})
         except ValueError:
             continue
         if data.get("polished") and data.get("polish_score") is not None:
@@ -299,7 +309,7 @@ def run() -> dict:
     with db.session() as s:
         for post, clip, video in sorted(rows, key=lambda r: -r[1].score):
             try:
-                info = json.loads(infos[clip.id].data) if clip.id in infos else {}
+                info = forget_bad_review(json.loads(infos[clip.id].data) if clip.id in infos else {})
             except ValueError:
                 info = {}
             forced = post.error == FORCED

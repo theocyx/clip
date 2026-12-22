@@ -314,6 +314,31 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
     return r.json()["response"]
 
 
+class BadAnswer(ValueError):
+    """Réponse d'une IA qui n'a pas lu l'extrait : elle compte contre elle (voir cloud.distrust)."""
+
+
+def _check_answer(data: dict, guidance: str) -> None:
+    """Refuse la réponse d'une IA en ligne qui recopie la consigne au lieu de juger (22/12 : critères « 7 à 10 mots »
+    et « punchline », titre d'un de nos anciens clips). L'IA du serveur garde ses replis (note globale seule)."""
+    if not cloud.is_online(last_judge()):
+        return
+    crit = data.get("criteres")
+    if isinstance(crit, dict) and crit:
+        good = 0
+        for v in crit.values():
+            try:
+                note10(v)
+                good += 1
+            except (TypeError, ValueError):
+                pass
+        if good < min(3, len(crit)):
+            raise BadAnswer("critères sans note")
+    title = str(data.get("title") or "").strip(" «»\"")
+    if len(title.split()) >= 3 and f"« {title} »" in guidance:
+        raise BadAnswer("titre d'un ancien clip recopié")
+
+
 def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrated: bool = True):
     """Question de notation : IA en ligne d'abord, puis gros modèle du serveur (OLLAMA_RATE_MODEL), puis le petit si le
     gros dépasse son délai, plante ou répond un JSON illisible. read(texte) → résultat, None si illisible (ou à
@@ -329,6 +354,8 @@ def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrate
         try:
             out = read(_ask_ollama(prompt, timeout=s.llm_rate_timeout, max_tokens=max_tokens, model=tries[0],
                                    priority=0, temperature=0.4, judge=kind, skip=bad))
+            if out is not None and calibrated and out[0] > 0 and not cloud.credible(last_judge(), kind, out[0]):
+                raise ValueError(f"note toujours {out[0]:g}")
             if out is not None:
                 if calibrated and out[0] > 0:
                     # échelle propre à chaque IA ramenée sur la nôtre : 8 = aussi bon que nos meilleurs Shorts
@@ -340,8 +367,10 @@ def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrate
             err = ValueError("réponse illisible")
         except Exception as e:  # noqa: BLE001
             err = e
+            if isinstance(e, BadAnswer) and calibrated:
+                cloud.distrust(last_judge(), str(e))
         online = last_judge().split("|")[0]
-        if online and online not in ("ollama", "tower") and online not in bad and not getattr(_TL, "force", None):
+        if cloud.is_online(online) and online not in bad and not getattr(_TL, "force", None):
             bad.add(online)
             continue
         model = tries.pop(0)
@@ -385,6 +414,8 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
         out = parse(content)
         if out is None:
             return None
+        if out[0] > 0:
+            _check_answer(_json(content), guidance)
         if calibrated and out[0] <= 0 and not sponsor.has_hint(text):
             pub_by.append(last_judge())
             if len(set(pub_by)) < 2:
@@ -397,7 +428,6 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
             if calibrated and out[0] > 0:
                 for who in pub_by:
                     cloud.distrust(who, "voit de la pub partout")
-                cloud.trust(last_judge())
             return out
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
@@ -475,6 +505,7 @@ def polish(text: str, title: str, hook: str = "", guidance: str = "",
         if not m:
             return None
         data = json.loads(m.group(0))
+        _check_answer({**data, "title": "" if data.get("title") == title else data.get("title")}, guidance)
         return (blend(note10(data.get("score", 0)), data.get("criteres")),
                 str(data.get("title", "")).strip().strip('"')[:90], str(data.get("question", "")).strip().strip('"')[:90])
 
@@ -534,7 +565,8 @@ def commentary(text: str, title: str, streamer: str, timeout: float = 180, skip:
         return {}
     try:
         return _json(_ask_ollama(COMMENT.format(text=text[:4000], title=title, streamer=streamer or "inconnu"),
-                                 timeout=timeout, max_tokens=250, temperature=0.6, judge="polish", skip=skip))
+                                 timeout=timeout, max_tokens=250, temperature=0.6, judge="polish", skip=skip,
+                                 model=rate_model()))
     except Exception as e:
         log.warning("Commentaire IA impossible : %s", e)
         return {}
@@ -550,7 +582,8 @@ def check_commentary(text: str, streamer: str, lines: dict[str, str], timeout: f
                                   lines="\n".join(f"- {k} : {v}" for k, v in lines.items()),
                                   keys=", ".join(f'"{k}": <note>' for k in lines))
     try:
-        data = _json(_ask_ollama(prompt, timeout=timeout, max_tokens=80, temperature=0.2, judge="polish", skip=skip))
+        data = _json(_ask_ollama(prompt, timeout=timeout, max_tokens=80, temperature=0.2, judge="polish", skip=skip,
+                                 model=rate_model()))
         return {k: note10(data[k]) for k in lines if k in data}
     except Exception as e:
         log.warning("Relecture du commentaire impossible : %s", e)

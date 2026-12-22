@@ -100,8 +100,7 @@ SPECS = {
     "logfare": Spec("logfare", "https://logfare.ai/v1", _gateway(), "Logfare"),
     # Merkium : modèles actuels gratuits, 30 questions/min
     "merkium": Spec("merkium", "https://chat.merkium.nl/api/v1", _gateway(), "Merkium"),
-    # LLM.kiwi : offre gratuite à 0 €
-    "llmkiwi": Spec("llmkiwi", "https://api.llm.kiwi/v1", _gateway(), "LLM.kiwi"),
+    # LLM.kiwi retirée le 22/12 : sans abonnement, seul son routeur « auto » répond, et il recopie la consigne
     # Zro (MoonMath) : DeepSeek V4.1 Flash gratuit chaque jour
     "zro": Spec("zro", "https://zro.moonmath.ai/v1", _gateway(), "Zro"),
     # Passerelles où seuls les modèles marqués gratuits le sont
@@ -131,6 +130,7 @@ class State:
     refused: int = 0  # refus « trop de requêtes » (429) de suite
     last_error: str = ""
     strikes: int = 0  # réponses qui ne valent rien quand cette IA juge un clip (fausse pub, consigne recopiée)
+    notes: dict[str, list[float]] = field(default_factory=dict)  # dernières notes brutes, par consigne
     judge_off: float = 0.0  # elle ne juge plus les clips jusqu'à cette heure (elle sert encore au reste)
     skip: dict[str, float] = field(default_factory=dict)  # modèles refusés à ce compte → jusqu'à quand les éviter
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -203,32 +203,49 @@ def configured() -> bool:
     return bool(providers())
 
 
+SAME_NOTES = 8  # même note brute autant de fois de suite : l'IA ne lit pas les clips
 STRIKES = 3  # réponses sans valeur de plus que de bonnes avant de ne plus laisser une IA juger les clips
 
 
 def distrust(who: str, why: str) -> None:
     """La réponse de cette IA (« fournisseur|modèle ») sur un clip ne valait rien. Après STRIKES fois (une bonne
-    réponse en efface une), elle ne juge plus les clips pendant 6 h."""
-    name = who.split("|")[0]
-    if name not in SPECS and name != "custom":
+    réponse en efface une, voir credible), elle ne juge plus les clips pendant 6 h."""
+    if not is_online(who):
         return
-    st = _state(name)
+    st = _state(who.split("|")[0])
     with st.lock:
         st.strikes += 1
         off = st.strikes >= STRIKES
-        if off:
-            st.strikes, st.judge_off = 0, time.time() + MAX_PAUSE
     if off:
-        log.warning("IA en ligne %s : ne juge plus les clips pendant %s (%s)", who, _human(MAX_PAUSE), why)
+        _stop_judging(who, why)
 
 
-def trust(who: str) -> None:
-    """Réponse valable de cette IA sur un clip."""
+def is_online(who: str) -> bool:
+    """« fournisseur|modèle » est une IA en ligne (pas celle du serveur ni de la tour)."""
     name = who.split("|")[0]
-    if name in SPECS or name == "custom":
-        st = _state(name)
-        with st.lock:
-            st.strikes = max(0, st.strikes - 1)
+    return name in SPECS or name == "custom"
+
+
+def _stop_judging(who: str, why: str) -> None:
+    st = _state(who.split("|")[0])
+    with st.lock:
+        st.strikes, st.notes, st.judge_off = 0, {}, time.time() + MAX_PAUSE
+    log.warning("IA en ligne %s : ne juge plus les clips pendant %s (%s)", who, _human(MAX_PAUSE), why)
+
+
+def credible(who: str, kind: str, note: float) -> bool:
+    """Retient la note brute donnée par cette IA. Faux si elle répond toujours la même : du 19 au 22/12, LLM.kiwi a
+    donné 6,2 à 796 des 826 clips relus, et presque tous ont été recalés pour ça."""
+    if not is_online(who):
+        return True
+    st = _state(who.split("|")[0])
+    with st.lock:
+        last = st.notes[kind] = [*st.notes.get(kind, []), note][-SAME_NOTES:]
+        st.strikes = max(0, st.strikes - 1)
+    if len(last) < SAME_NOTES or len(set(last)) > 1:
+        return True
+    _stop_judging(who, f"répond toujours {note:g}")
+    return False
 
 
 def ready(judge: str | None = None) -> bool:

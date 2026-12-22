@@ -463,6 +463,7 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
             continue
         if sponsor.on_screen(Path(video.path), m.start, m.end):  # « sponsorisé » écrit à l'écran
             continue
+        m.features["sponsor_checked"] = True  # inutile de le relire au prochain démarrage (sponsor.purge_queue)
         good.append((worth, True))
         kept.append(m)
     budget.record(good)
