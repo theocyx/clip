@@ -53,6 +53,18 @@ def is_sponsor_text(text: str) -> bool:
     return bool(_RE.search(_norm(text)))
 
 
+# Mots qu'on trouve dans presque toutes les pubs, trop courants pour exclure un passage à eux seuls : ils appuient
+# seulement l'avis d'une IA qui y voit une pub.
+_HINT = re.compile(r"\b(?:pubs?|publicit\w+|spons\w+|partenair\w+|partenariats?|promos?|promotion\w*|reductions?|"
+                   r"liens?|description|abonne[zr]?|abonne-toi|boutique|merch|telecharge\w*|inscri[st]\w*|vpn|"
+                   r"cookies|livraison|essai gratuit|notre site|leur site)\b")
+
+
+def has_hint(text: str) -> bool:
+    """Le texte contient au moins un mot de pub."""
+    return is_sponsor_text(text) or bool(_HINT.search(_norm(text)))
+
+
 def merge(ranges: list[tuple[float, float]], gap: float = 0.0) -> list[tuple[float, float]]:
     out: list[list[float]] = []
     for a, b in sorted(ranges):

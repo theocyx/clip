@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 KEY = "judge_calibration"
 KINDS = ("rate", "polish")
+MAX_PUB = 0.25  # part de nos Shorts publiés prise pour de la pub : au-dessus, l'IA ne note jamais nos clips
 _cache: dict = {"at": 0.0, "data": {}}
 _lock = threading.Lock()
 
@@ -73,7 +74,7 @@ def default_shift(kind: str) -> float | None:
     appliqué aux IA en ligne recalait tout (95 clips le 18/12, « 7,9 puis 4,2 »)."""
     data = load()
     shifts = [float(v["shift"]) for k, v in data.items()
-              if k.endswith(f"|{kind}") and not k.startswith(("ollama|", "tower|"))]
+              if k.endswith(f"|{kind}") and not v.get("blind") and not k.startswith(("ollama|", "tower|"))]
     if not shifts and kind != "rate":
         return default_shift("rate")
     return statistics.median(shifts) if shifts else None
@@ -95,10 +96,12 @@ def usable(who: str, kind: str = "rate") -> bool:
     """Cette IA en ligne peut-elle noter (kind="rate") ou relire ("polish") les clips ? Non si son calibrage montre
     qu'elle ne distingue pas nos bons Shorts des mauvais ET qu'une autre IA les distingue. Si aucune ne les
     distingue (18/12 : aucune pour la note), toutes notent, chacune sur notre échelle : sinon tout retombait sur
-    l'IA du serveur, bien plus lente."""
+    l'IA du serveur, bien plus lente. Une IA qui prend nos Shorts pour de la pub (blind) ne note jamais."""
     if not get_settings().llm_calib:
         return True
     data = load()
+    if (data.get(f"{who}|rate") or {}).get("blind"):
+        return False
     c = data.get(f"{who}|{kind}")
     if not c or c.get("ok", True):
         return True
@@ -237,7 +240,9 @@ def judges() -> list[str]:
 
 
 def _note(item: dict, kind: str, guidance: str) -> tuple[float, str] | None:
-    """(note brute, IA qui a répondu) pour un Short de référence, avec la même consigne qu'en production."""
+    """(note brute, IA qui a répondu) pour un Short de référence, avec la même consigne qu'en production. Note 0 :
+    l'IA y voit une pub (jusqu'au 22/12, compté comme « pas de réponse » : une IA qui voit de la pub partout
+    n'était donc jamais calibrée, et continuait à noter)."""
     from . import llm
     s = get_settings()
     if kind == "rate":
@@ -250,7 +255,7 @@ def _note(item: dict, kind: str, guidance: str) -> tuple[float, str] | None:
         text = " ".join(t for _, t in item["lines"])
         out = llm.polish(text, item["title"], item["hook"], guidance, calibrated=False)
     who = llm.last_judge()
-    return (float(out[0]), who) if out and out[0] > 0 and who else None
+    return (float(out[0]), who) if out and who else None
 
 
 PARTIAL = "judge_calibration_partial"
@@ -342,6 +347,13 @@ def measure(judge: str, top: list[dict], flop: list[dict], stop=None) -> dict[st
         g = {grp: [n for cid, n in v.get(grp, {}).items() if cid in ids[grp]] for grp in ("top", "flop")}
         if min(len(g["top"]), len(g["flop"])) < max(3, len(top) // 2):
             log.info("Calibrage %s : trop peu de réponses (%d / %d)", key, len(g["top"]), len(g["flop"]))
+            continue
+        seen = g["top"] + g["flop"]
+        pub = sum(n <= 0 for n in seen) / len(seen)
+        if pub > MAX_PUB:
+            log.warning("Calibrage %s : prend %.0f %% de nos Shorts pour de la pub, ne notera plus les clips", key, pub * 100)
+            out[key] = {"shift": 0.0, "top": 0.0, "flop": 0.0, "gap": 0.0, "ok": False, "blind": True, "pub": round(pub, 2),
+                        "n": [len(g["top"]), len(g["flop"])], "at": time.time(), "ref": REF_VERSION}
             continue
         mt, mf = statistics.median(g["top"]), statistics.median(g["flop"])
         out[key] = {"shift": round(s.llm_calib_target - mt, 2), "top": round(mt, 2), "flop": round(mf, 2),

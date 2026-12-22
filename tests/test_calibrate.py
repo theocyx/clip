@@ -399,3 +399,20 @@ def test_pool_factor_counts_only_judges_allowed_to_rate(net, monkeypatch):
         assert process.pool_factor(s) == 3
     finally:
         calibrate.save({})
+
+
+def test_ai_that_sees_ads_everywhere_is_found_by_calibration(shorts, net, monkeypatch):
+    """22/12 : LLM.kiwi prenait presque tout pour de la pub. Le calibrage comptait ça comme « pas de réponse » : elle
+    n'était jamais calibrée, donc jamais écartée, et 285 bons moments ont été jetés en une journée."""
+    monkeypatch.setattr(get_settings(), "llm_api_order", "groq")
+    monkeypatch.setattr(get_settings(), "llm_calib_local", False)
+    monkeypatch.setattr(cloud.httpx, "post", lambda url, json=None, **k: resp(200, {"choices": [{"message": {
+        "content": '{"pub": true, "score": 1, "title": "T"}'}}]}))
+    assert "ne note plus" in calibrate.run(force=True)
+    entry = calibrate.load()["groq|openai/gpt-oss-120b|rate"]
+    assert entry["blind"] and entry["pub"] == 1.0
+    # jamais utilisable, même si aucune autre IA ne distingue nos Shorts, et hors de la médiane des décalages
+    assert not calibrate.usable("groq|openai/gpt-oss-120b", "rate")
+    assert not calibrate.usable("groq|openai/gpt-oss-120b", "polish")
+    calibrate.save({k: v for k, v in calibrate.load().items() if k.endswith("|rate")})
+    assert calibrate.default_shift("rate") is None

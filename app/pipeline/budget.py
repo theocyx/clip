@@ -6,20 +6,25 @@ et les clips jamais publiés remplissaient le disque (55 à 65 Go par jour).
 
 Maintenant, avant de monter : 1. l'IA relit le moment (même relecture qu'avant l'envoi, voir curate.polish) et un
 moment recalé n'est pas monté ; 2. le moment doit faire partie des RENDER_PER_DAY meilleurs d'une journée, comparé à
-tous ceux des dernières 48 h (note × poids du streamer, comme la file d'envoi)."""
+tous ceux des dernières 48 h (note × poids du streamer, comme la file d'envoi).
+
+La barre suit ce qui est vraiment monté : elle descend quand on monte moins que prévu, jusqu'à disparaître, et
+remonte quand on monte plus. Le premier soir, elle était comparée aux clips d'avant ce tri et ne bougeait pas :
+2 moments montés en 1 h 50, seuls 3 streamers sur 107 pouvaient l'atteindre."""
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+import math
 
-from sqlmodel import col, func, select
+from sqlmodel import func, select
 
 from .. import db
 from ..config import get_settings
-from ..models import Clip, ClipInfo, Post, Setting, Video, now
+from ..models import Post, Setting, now
 
-KEY = "render_values"  # [[heure, valeur], …] des moments assez bons, montés ou non
+KEY = "render_values_v2"  # [[heure, valeur, 1 si monté], …] des moments assez bons
 WINDOW_H = 48
+PACE_H = 6  # rythme de montage mesuré sur ces dernières heures
 LOW_QUEUE = 8  # file d'une plateforme presque vide : tout moment assez bien noté est monté
 
 
@@ -35,45 +40,20 @@ def value(score: float, source_id: int | None) -> float:
     return round(float(score) * growth.source_factor(source_id), 4)
 
 
-def _seed() -> list[list[float]]:
-    """1er passage : les clips déjà montés ces 48 h servent de comparaison, un par moment."""
-    from .. import curate
-    floor, out, seen = curate.base_min(), [], set()
-    with db.session() as s:
-        rows = s.exec(select(Clip, ClipInfo, Video.source_id).join(ClipInfo, ClipInfo.clip_id == Clip.id)
-                      .join(Video, Video.id == Clip.video_id)
-                      .where(Clip.status == "ready", Clip.part <= 1,
-                             Clip.created_at >= now() - timedelta(hours=WINDOW_H))
-                      .order_by(col(Clip.id))).all()
-    for clip, info, source_id in rows:
-        try:
-            data = json.loads(info.data or "{}")
-        except ValueError:
-            continue
-        if clip.group in seen or data.get("kind") == "news" or data.get("llm") is None \
-                or curate.note_reason(data, floor):
-            continue
-        seen.add(clip.group)
-        out.append([clip.created_at.timestamp(), value(clip.score, source_id)])
-    return out
-
-
 def _history() -> list[list[float]]:
     with db.session() as s:
         row = s.get(Setting, KEY)
-    if not row:
-        return _seed()
     try:
-        return [x for x in json.loads(row.value) if x[0] >= now().timestamp() - WINDOW_H * 3600]
+        return [x for x in json.loads(row.value) if x[0] >= now().timestamp() - WINDOW_H * 3600] if row else []
     except (ValueError, TypeError, IndexError):
         return []
 
 
-def record(values: list[float]) -> None:
-    """Note les moments assez bons (montés ou non) : c'est à eux que les suivants seront comparés."""
-    if not values:
+def record(moments: list[tuple[float, bool]]) -> None:
+    """Note les moments assez bons (valeur, monté ou non) : c'est à eux que les suivants seront comparés."""
+    if not moments:
         return
-    hist = _history() + [[now().timestamp(), v] for v in values]
+    hist = _history() + [[now().timestamp(), v, int(mounted)] for v, mounted in moments]
     with db.session() as s:
         s.merge(Setting(key=KEY, value=json.dumps(hist), updated_at=now()))
         s.commit()
@@ -91,10 +71,20 @@ def queue_is_low() -> bool:
 
 
 def bar() -> float:
-    """Valeur à atteindre pour être monté : celle du dernier des RENDER_PER_DAY × 2 meilleurs moments des 48
-    dernières heures. 0 = pas encore assez de moments pour comparer, ou file presque vide."""
-    k = round(per_day() * WINDOW_H / 24)
-    if k <= 0 or queue_is_low():
+    """Valeur à atteindre pour être monté : celle du dernier des meilleurs moments récents, au rythme de
+    RENDER_PER_DAY par jour. 0 = tout moment assez bien noté est monté (file presque vide, ou très en retard sur le
+    rythme prévu)."""
+    n = per_day()
+    if n <= 0 or queue_is_low():
         return 0.0
-    vals = sorted((v for _, v in _history()), reverse=True)
-    return vals[k - 1] if len(vals) >= k else 0.0
+    hist, t = _history(), now().timestamp()
+    due = n * PACE_H / 24
+    done = sum(1 for x in hist if x[2] and x[0] >= t - PACE_H * 3600)
+    if done < due / 4:
+        return 0.0
+    hours = max(PACE_H, (t - min(x[0] for x in hist)) / 3600)
+    # en avance : seuls les tout meilleurs passent (rang divisé, au plus par 2) ; en retard : la barre descend d'autant,
+    # même si les moments d'hier étaient meilleurs que ceux d'aujourd'hui
+    k = math.ceil(n * hours / 24 * max(0.5, min(1.0, due / done)))
+    vals = sorted((x[1] for x in hist), reverse=True)
+    return round(vals[k - 1] * min(1.0, done / due), 4) if len(vals) >= k else 0.0
