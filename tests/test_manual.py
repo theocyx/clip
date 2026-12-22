@@ -155,7 +155,7 @@ def test_quota_exceeded_pauses_until_tomorrow(monkeypatch):
     err = HttpError(Resp(), b'{"error": {"errors": [{"reason": "quotaExceeded"}]}}')
     assert youtube.is_quota_error(err)
 
-    def boom(*a):
+    def boom(*a, **k):
         raise youtube.QuotaExceeded("quota")
     monkeypatch.setitem(worker.PUBLISHERS, "youtube", boom)
     ids = _clips("quota", [0.9, 0.8])

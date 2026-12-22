@@ -346,6 +346,8 @@ def run() -> dict:
             if not forced:
                 why = reason(clip, video, info, kw, bar, floor)
                 p = s.get(Post, post.id)
+                if p.status != "pending" or p.error == FORCED:
+                    continue  # publié, marqué à la main ou relancé pendant le tri (une relecture dure ~1 min)
                 if why and cfg.reserve and info.get("kind") != "news" \
                         and reason(clip, video, info, kw, None, base_min()) == "":
                     # seulement sous le seuil appris (note relevée, top %) : bon clip quand même, gardé en réserve

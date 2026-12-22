@@ -22,7 +22,7 @@ from .models import Clip, ClipInfo, Post, Source, Video, now
 from .news import generate as news
 from .pipeline import chat, engage, process, sources, sponsor
 from .pipeline import tags as hashtags
-from .publish import creds, tiktok, youtube
+from .publish import creds, errors, tiktok, youtube
 
 log = logging.getLogger("worker")
 stop = threading.Event()
@@ -452,9 +452,10 @@ def process_loop():
 # ---------- Publication ----------
 
 PUBLISHERS = {
-    "youtube": lambda clip, desc, tags: youtube.upload(clip.path, youtube_title(clip.title, tags), desc, tags),
-    "tiktok": lambda clip, desc, tags: tiktok.upload(clip.path, tiktok_caption(clip, desc, tags),
-                                                     cover_ms=0 if clip_data(clip).get("thumb_frame0") else 1000),
+    "youtube": lambda clip, desc, tags, **_: youtube.upload(
+        clip.path, youtube_title(clip.title, tags), desc, tags),
+    "tiktok": lambda clip, desc, tags, **kw: tiktok.upload(
+        clip.path, tiktok_caption(clip, desc, tags), cover_ms=0 if clip_data(clip).get("thumb_frame0") else 1000, **kw),
 }
 
 
@@ -717,8 +718,42 @@ def used_today(s, platform: str) -> int:
                                             Post.published_at >= day_start())).all())
 
 
+def rolling_left(s, platform: str) -> int | None:
+    """Envois encore permis par TikTok sur 24 h GLISSANTES (TIKTOK_DAILY_MAX : 15 chez Zernio), None si la plateforme
+    ne compte pas comme ça. En comptant seulement depuis minuit, une veille pleine faisait refuser les envois du
+    matin."""
+    cap = get_settings().tiktok_daily_max
+    if platform != "tiktok" or cap <= 0 or not tiktok.via_service():
+        return None
+    n = len(s.exec(select(Post.id).where(Post.platform == platform, Post.status == "published",
+                                         Post.published_at > now() - timedelta(hours=24))).all())
+    return max(0, cap - n)
+
+
+# minutes de pause d'une plateforme après 1, 2, 3… échecs de suite (panne réseau, service en erreur)
+BACKOFF = (2, 5, 15, 30, 60)
+_cut: set[int] = set()  # envois coupés en route : à chercher sur la chaîne avant de les renvoyer
+_failures: dict[str, int] = {}
+_retry_at: dict[str, float] = {}
+
+
+def backoff(platform: str) -> int:
+    """Un échec de plus : la plateforme attend avant le prochain essai. Renvoie la pause en minutes."""
+    n = _failures[platform] = _failures.get(platform, 0) + 1
+    mins = BACKOFF[min(n, len(BACKOFF)) - 1]
+    _retry_at[platform] = time.monotonic() + mins * 60
+    return mins
+
+
+def recovered(platform: str) -> None:
+    _failures.pop(platform, None)
+    _retry_at.pop(platform, None)
+
+
 def can_post(s, platform: str) -> bool:
-    if platforms.blocked_until(platform):
+    if platforms.blocked_until(platform) or time.monotonic() < _retry_at.get(platform, 0):
+        return False
+    if rolling_left(s, platform) == 0:
         return False
     if (not anytime() and not in_publish_window()) or in_quiet_hours():
         return False
@@ -880,6 +915,9 @@ def connected(platform: str) -> bool:
     return tiktok.connected()
 
 
+MAX_ATTEMPTS = 3
+RETRY = "Panne passagère : "  # erreur d'un envoi coupé par le réseau : au prochain essai on vérifie qu'il n'est pas parti
+
 AUTH_EXPIRED_MSG = ("🔑 YouTube déconnecté : Google a refusé le jeton (expiré ou révoqué). Les envois sont en pause, "
                     "rien n'est perdu. Reconnecte la chaîne dans Comptes → « Connecter ma chaîne YouTube ». "
                     "Pour que ça ne se reproduise pas tous les 7 jours : Google Cloud → Écran de consentement OAuth "
@@ -900,6 +938,54 @@ def requeue_auth_failures() -> int:
     return n
 
 
+def already_online(platform: str, clip: Clip, tags: list[str]) -> str:
+    """Id d'une vidéo YouTube déjà mise en ligne par un envoi précédent coupé avant la fin, "" sinon."""
+    if platform != "youtube":
+        return ""
+    try:
+        found = youtube.find_upload(youtube_title(clip.title, tags))
+        with db.session() as s:  # même titre, mais c'est la vidéo d'un autre clip
+            taken = found and s.exec(select(Post.id).where(Post.remote_id == found, Post.clip_id != clip.id)).first()
+        return "" if taken else found
+    except youtube.AuthExpired:
+        raise
+    except Exception as e:
+        log.warning("Recherche de l'envoi précédent sur YouTube impossible : %s", e)
+        return ""
+
+
+def recover_publishing() -> int:
+    """Au démarrage : envois coupés par l'arrêt du worker. La publication existe déjà (id noté, ou titre trouvé sur
+    la chaîne) : elle est marquée publiée au lieu de partir une 2e fois. Sinon elle repart en file."""
+    with db.session() as s:
+        rows = s.exec(select(Post, Clip, Video).join(Clip, Clip.id == Post.clip_id)
+                      .join(Video, Video.id == Clip.video_id).where(Post.status == "publishing")).all()
+    done = 0
+    for post, clip, video in rows:
+        remote = post.remote_id
+        try:
+            if remote and post.platform == "tiktok" and tiktok.via_zernio() and \
+                    tiktok.zernio_state(remote) in ("failed", "cancelled"):
+                remote = ""
+            elif not remote and connected(post.platform):
+                remote = already_online(post.platform, clip, description(clip, video)[1])
+        except Exception as e:  # réseau absent au démarrage : on s'en tient à ce qui est noté en base
+            log.warning("Envoi interrompu de « %s » non vérifié : %s", clip.title, e)
+        with db.session() as s:
+            p = s.get(Post, post.id)
+            if remote:
+                p.status, p.remote_id, p.published_at = "published", remote, p.published_at or now()
+                done += 1
+                log.info("« %s » était déjà parti sur %s avant l'arrêt : pas renvoyé", clip.title, post.platform)
+            else:
+                # coupé par l'arrêt : ce n'est pas un essai raté (la clé d'envoi reste la même côté TikTok)
+                p.status, p.remote_id, p.published_at, p.attempts = "pending", "", None, max(0, p.attempts - 1)
+                _cut.add(p.id)
+            s.add(p)
+            s.commit()
+    return done
+
+
 def publish_once(platform: str) -> bool:
     if not platforms.enabled(platform):  # coupée dans l'interface : les clips restent en attente
         return False
@@ -913,16 +999,34 @@ def publish_once(platform: str) -> bool:
             return False
         clip = s.get(Clip, post.clip_id)
         video = s.get(Video, clip.video_id)
+        forced = post.error == curate.FORCED
+        retried = bool(post.attempts or post.id in _cut or post.error.startswith(RETRY))
         post.status, post.attempts = "publishing", post.attempts + 1
         s.add(post)
         s.commit()
-    desc, tags = description(clip, video)
+
+    def created(remote_id: str) -> None:
+        """La publication existe : noté tout de suite, un redémarrage ne la renverra pas."""
+        try:
+            with db.session() as s:
+                p = s.get(Post, post.id)
+                p.remote_id, p.published_at = remote_id, now()
+                s.add(p)
+                s.commit()
+        except Exception as e:  # base occupée : la vidéo est partie, on continue de la suivre
+            log.warning("Identifiant %s de l'envoi non noté : %s", remote_id, e)
+
     quota_hit = False
     try:
         if not Path(clip.path).exists():
-            raise RuntimeError("Fichier du clip introuvable")
-        remote = PUBLISHERS[platform](clip, desc, tags)
+            post.attempts = MAX_ATTEMPTS  # réessayer n'y changera rien
+            raise FileNotFoundError("Fichier du clip introuvable")
+        desc, tags = description(clip, video)
+        # essai précédent coupé : la vidéo est peut-être déjà sur la chaîne
+        remote = (already_online(platform, clip, tags) if retried else "") or \
+            PUBLISHERS[platform](clip, desc, tags, on_created=created, key=f"clip-{post.id}-{Path(clip.path).name}")
         status, err = "published", ""
+        recovered(platform)
         log.info("Publié sur %s : %s", platform, clip.title)
     except youtube.QuotaExceeded as e:
         # quota du jour atteint : rien n'est perdu, les clips restent en file jusqu'à la remise à zéro
@@ -940,22 +1044,46 @@ def publish_once(platform: str) -> bool:
         remote, err, status, quota_hit = "", "", "pending", True
         log.error("Publication YouTube en pause : connexion expirée ou révoquée (%s)", e)
         notify.send(AUTH_EXPIRED_MSG)
+    except errors.RateLimited as e:
+        # plafond de la plateforme : le clip garde sa place, on attend au lieu d'user ses essais
+        until = now() + timedelta(seconds=min(24 * 3600, max(60, e.retry_after or 3600)))
+        platforms.block_until(platform, until)
+        remote, err, status, quota_hit = "", "", "pending", True
+        log.warning("%s demande d'attendre, reprise le %s UTC : %s", platform, until, e)
+    except errors.Uncertain as e:
+        log.error("Publication %s incertaine : %s", platform, e)
+        remote, err, status = "", str(e)[:1000], "failed"
+        backoff(platform)
+        notify.error(f"Publication {platform} incertaine : {clip.title}", err)
     except Exception as e:
-        log.exception("Publication %s échouée", platform)
         remote, err = "", str(e)[:1000]
-        status = "failed" if post.attempts >= 3 else "pending"
-        if status == "failed":
-            notify.error(f"Publication {platform} abandonnée après 3 essais : {clip.title}", err)
+        if errors.is_transient(e):
+            # panne réseau ou service en erreur : le clip n'y est pour rien, il ne perd pas d'essai
+            status, quota_hit, err = "pending", True, RETRY + err
+            _cut.add(post.id)
+            mins = backoff(platform)
+            log.warning("Publication %s impossible (panne passagère), nouvel essai dans %d min : %s", platform, mins, e)
+            if _failures[platform] == len(BACKOFF):  # ~1 h de panne : on prévient une fois
+                notify.error(f"Envois {platform} en échec depuis près d'1 h (réseau ou service en panne), rien n'est perdu", err)
+        else:
+            log.exception("Publication %s échouée", platform)
+            status = "failed" if post.attempts >= MAX_ATTEMPTS else "pending"
+            if status == "failed":
+                notify.error(f"Publication {platform} abandonnée : {clip.title}", err)
+            if not isinstance(e, FileNotFoundError):
+                backoff(platform)
     with db.session() as s:
         post = s.get(Post, post.id)
         post.status, post.remote_id, post.error = status, remote, err
         if quota_hit:
             post.attempts = max(0, post.attempts - 1)  # ne compte pas comme un essai raté
-        if status == "published":
-            post.published_at = now()
+            if forced:
+                post.error = curate.FORCED  # relancé à la main : le tri ne doit pas le retirer pendant l'attente
+        post.published_at = now() if status == "published" else None
         s.add(post)
         s.commit()
     if status == "published":
+        _cut.discard(post.id)
         notify.published(platform, clip.title, remote)
         if platform == "youtube":
             send_thumbnail(clip, remote)
@@ -1072,10 +1200,8 @@ def reset_interrupted():
             else:
                 v.status = "downloaded" if v.path and Path(v.path).exists() else "new"
             s.add(v)
-        for p in s.exec(select(Post).where(Post.status == "publishing")).all():
-            p.status = "pending"
-            s.add(p)
         s.commit()
+    recover_publishing()
     news.reset_interrupted()
     compil.reset_interrupted()
 
