@@ -130,6 +130,8 @@ class State:
     failed: int = 0
     refused: int = 0  # refus « trop de requêtes » (429) de suite
     last_error: str = ""
+    strikes: int = 0  # réponses qui ne valent rien quand cette IA juge un clip (fausse pub, consigne recopiée)
+    judge_off: float = 0.0  # elle ne juge plus les clips jusqu'à cette heure (elle sert encore au reste)
     skip: dict[str, float] = field(default_factory=dict)  # modèles refusés à ce compte → jusqu'à quand les éviter
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -201,6 +203,34 @@ def configured() -> bool:
     return bool(providers())
 
 
+STRIKES = 3  # réponses sans valeur de plus que de bonnes avant de ne plus laisser une IA juger les clips
+
+
+def distrust(who: str, why: str) -> None:
+    """La réponse de cette IA (« fournisseur|modèle ») sur un clip ne valait rien. Après STRIKES fois (une bonne
+    réponse en efface une), elle ne juge plus les clips pendant 6 h."""
+    name = who.split("|")[0]
+    if name not in SPECS and name != "custom":
+        return
+    st = _state(name)
+    with st.lock:
+        st.strikes += 1
+        off = st.strikes >= STRIKES
+        if off:
+            st.strikes, st.judge_off = 0, time.time() + MAX_PAUSE
+    if off:
+        log.warning("IA en ligne %s : ne juge plus les clips pendant %s (%s)", who, _human(MAX_PAUSE), why)
+
+
+def trust(who: str) -> None:
+    """Réponse valable de cette IA sur un clip."""
+    name = who.split("|")[0]
+    if name in SPECS or name == "custom":
+        st = _state(name)
+        with st.lock:
+            st.strikes = max(0, st.strikes - 1)
+
+
 def ready(judge: str | None = None) -> bool:
     """Au moins un fournisseur configuré n'est pas en pause. judge ("rate"/"polish") : et le calibrage le laisse
     noter (son modèle déjà connu ; pas de requête /models ici)."""
@@ -211,6 +241,8 @@ def ready(judge: str | None = None) -> bool:
         if st.pause_until > now:
             continue
         if judge:
+            if st.judge_off > now:
+                continue
             model = p.model or st.model
             if model and not calibrate.usable(f"{p.name}|{model}", judge):
                 continue  # modèle pas encore connu (aucune question posée) : rien ne dit qu'il est écarté
@@ -392,20 +424,24 @@ def last_who() -> str:
 
 
 def ask(prompt: str, timeout: float = 120, max_tokens: int | None = None, json_mode: bool = True,
-        temperature: float = 0.5, only: str | None = None, judge: str | None = None) -> str | None:
+        temperature: float = 0.5, only: str | None = None, judge: str | None = None,
+        skip: frozenset[str] | set[str] = frozenset()) -> str | None:
     """Réponse du premier fournisseur disponible, None si aucun n'a répondu (l'appelant passe à l'IA locale).
     only : ce fournisseur seulement (calibrage). judge : "rate" (note) ou "polish" (relecture) : les IA que le
-    calibrage écarte pour cette consigne (elles ne distinguent pas nos bons Shorts des mauvais) sont sautées."""
+    calibrage écarte pour cette consigne (elles ne distinguent pas nos bons Shorts des mauvais) sont sautées.
+    skip : fournisseurs à sauter pour cette question (leur réponse ne valait rien)."""
     from . import calibrate
     s = get_settings()
     timeout = min(timeout, s.llm_api_timeout)
     _TL.who = ""
     for p in providers():
-        if only and p.name != only:
+        if (only and p.name != only) or p.name in skip:
             continue
         if _state(p.name).pause_until > time.time():
             continue
         if judge:
+            if _state(p.name).judge_off > time.time():
+                continue
             try:
                 known = _model(p, timeout)  # liste des modèles en cache : pas de requête en plus
             except Exception:  # noqa: BLE001

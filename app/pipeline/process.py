@@ -12,6 +12,7 @@ import uuid
 import io
 import re
 import subprocess
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -365,8 +366,15 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
     recent = engage.recent_titles()  # titres déjà publiés : chaque clip doit avoir le sien
     ctx_title = engage.clean_video_title(video.title)
     streamer = streamer_name(video)
+    by: Counter = Counter()  # IA qui ont noté ce morceau
     for k, m in enumerate(moments):
         stop_if_stopping()
+        if use_llm and by.total() >= n * pool_factor(s):
+            # les IA en ligne sont tombées en pause en cours de route : l'IA du serveur (1 à 3 min par note) ne finit
+            # pas toute la liste, les moments suivants ont les signaux les plus faibles (22/12 : 42 min de notation)
+            log.info("Notation arrêtée à %d moment(s) sur %d : plus d'IA rapide", by.total(), len(moments))
+            moments = moments[:k]
+            break
         progress(20 + 80 * k / len(moments))
         text = highlights.text_between(segments, m.start, m.end)
         heur = (m.score - hmin) / (hmax - hmin) if hmax > hmin else 0.5
@@ -386,6 +394,10 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
                 cut = {"a": a + 1, "b": b + 1, "lo": round(s.clip_min), "hi": round(max_len)}
         rated = llm.rate(ask, ctx_title, which, guidance, recent, streamer=streamer,
                          hint=highlights.signal_hint(m.features), cut=cut) if use_llm else None
+        if use_llm:
+            judge = llm.last_judge() if rated else ""
+            by[judge or "sans réponse"] += 1
+            m.features["rated_by"] = judge
         if rated and cut and len(rated) > 5 and rated[5]:
             text = recut_moment(m, moments, segments, idx, rated[5], s.clip_min, max_len, dur) or text
         if rated and rated[0] <= 0:
@@ -415,9 +427,13 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
                           dedupe_text=text[:dedupe.TEXT_CHARS],
                           abs_start=dedupe.abs_time(video.created_at, video.is_live, m.start),
                           abs_end=dedupe.abs_time(video.created_at, video.is_live, m.end))
+    if by:
+        log.info("Notes données par : %s", ", ".join(f"{who} ({c})" for who, c in by.most_common()))
     kept, weak, floor = [], [], render_floor(tun)
-    good, refused, late = [], 0, 0  # valeurs des moments assez bons, recalés à la relecture, battus par la file
+    # valeurs des moments assez bons (et montés ou non), recalés à la relecture, battus par la file, jamais notés
+    good, refused, late, unrated = [], 0, 0, 0
     to_beat, ai_ok = budget.bar(), True
+    need_note = use_llm and not budget.queue_is_low()
     for m in sorted(moments, key=lambda m: -m.score):
         if len(kept) >= n or m.score < s.min_score or refused + late >= n + REVIEW_EXTRA:
             break
@@ -426,6 +442,10 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
         note = m.features.get("llm")
         if floor > 0 and note is not None and note < floor:
             weak.append(note)  # pas assez bon pour être publié : inutile de le monter (une vidéo médiocre peut donner 0 clip)
+            continue
+        if need_note and note is None:
+            # l'IA n'a pas répondu : le signal seul (son, chat) vaut jusqu'à 1 et passait devant les moments bien notés
+            unrated += 1
             continue
         stop_if_stopping()
         if budget.value(m.score, video.source_id) < to_beat * HOPELESS:
@@ -437,21 +457,22 @@ def analyze(video: Video, wav: Path, segments: list[dict], dur: float) -> list:
             refused += 1
             continue
         worth = budget.value(m.score, video.source_id)
-        good.append(worth)
         if worth < to_beat:
             late += 1
+            good.append((worth, False))
             continue
         if sponsor.on_screen(Path(video.path), m.start, m.end):  # « sponsorisé » écrit à l'écran
             continue
+        good.append((worth, True))
         kept.append(m)
     budget.record(good)
     moments = kept
     if weak:
         log.info("%d moment(s) jugé(s) trop faibles par l'IA (< %g/10) : pas montés (notes : %s)", len(weak), floor,
                  ", ".join(f"{x:g}" for x in sorted(weak, reverse=True)))
-    if refused or late:
-        log.info("Pas montés : %d moment(s) recalé(s) à la relecture, %d moins bon(s) que ceux déjà en file", refused,
-                 late)
+    if refused or late or unrated:
+        log.info("Pas montés : %d moment(s) recalé(s) à la relecture, %d moins bon(s) que ceux déjà en file (barre "
+                 "%.2f), %d sans note de l'IA", refused, late, to_beat, unrated)
     if not moments:
         log.info("Vidéo « %s » : aucun moment assez bon, 0 clip", video.title)
     for m in moments:

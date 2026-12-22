@@ -404,3 +404,52 @@ def test_bad_key_still_pauses_long(monkeypatch):
     assert llm._ask_ollama("p") == '{"score": 6}'
     assert cloud._state("mistral").pause_until - time.time() > 3600
     cloud.reset()
+
+
+HUNT = "On va chasser les iguanes les gars, regarde il est énorme celui-là, je vais le choper"
+PUB = '{"pub": true, "score": 1, "title": "T"}'
+
+
+def test_one_ai_can_not_call_it_an_ad_alone(net):
+    """22/12 : une seule IA prenait des scènes de chasse pour de la pub, 77 moments jetés en 1 h 50."""
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: answer(PUB)
+    assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 7  # Mistral tranche
+    assert posts(calls) == ["groq", "mistral"]
+    assert cloud._state("groq").strikes == 1
+    handlers["mistral"] = lambda body: answer(PUB)
+    assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 0  # deux IA d'accord : pub
+    assert cloud._state("groq").strikes == 1  # elle avait raison cette fois
+    calls.clear()
+    handlers["mistral"] = lambda body: answer('{"score": 7}')
+    assert llm.rate("Merci à Untel, code promo MICHOU, le lien est en description", "GTA 6", "ollama")[0] == 0
+    assert posts(calls) == ["groq"]  # le texte parle de pub : une IA suffit
+
+
+def test_ai_wrong_three_times_stops_judging(net):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: answer(PUB)
+    for _ in range(3):
+        assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 7
+    calls.clear()
+    assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 7 and posts(calls) == ["mistral"]
+    calls.clear()
+    assert llm._ask_ollama("titre ?") == PUB and posts(calls) == ["groq"]  # elle répond encore au reste
+    cloud._state("mistral").pause_until = time.time() + 60
+    assert not llm.api_ready("rate") and llm.api_ready()
+
+
+def test_good_answers_erase_mistakes(net):
+    _, _, handlers = net
+    out = iter([PUB, '{"score": 8}'] * 4)
+    handlers["groq"] = lambda body: answer(next(out))
+    for _ in range(8):
+        assert llm.rate(HUNT, "GTA 6", "ollama")[0] in (7, 8)
+    assert cloud._state("groq").judge_off == 0
+
+
+def test_unreadable_answer_goes_to_the_next_ai(net):
+    calls, _, handlers = net
+    handlers["groq"] = lambda body: answer("je ne sais pas")
+    assert llm.rate(HUNT, "GTA 6", "ollama")[0] == 7
+    assert posts(calls) == ["groq", "mistral"]  # avant : deux fois la même question à Groq, puis abandon

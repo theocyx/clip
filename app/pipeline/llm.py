@@ -17,7 +17,7 @@ from contextlib import contextmanager
 import httpx
 
 from .. import gpu
-from . import calibrate, cloud
+from . import calibrate, cloud, sponsor
 from ..config import get_settings
 
 log = logging.getLogger(__name__)
@@ -263,10 +263,10 @@ def forced(judge: str):
 
 def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None, num_ctx: int = 4096,
                 model: str = "", json_mode: bool = True, temperature: float = 0.5, priority: int = 2,
-                judge: str | None = None) -> str:
+                judge: str | None = None, skip: set[str] | frozenset[str] = frozenset()) -> str:
     """priority : 0 = notes et relectures des clips (passent d'abord), 2 = le reste. Le délai ne compte que le
     temps de réponse de l'IA, pas l'attente de son tour. judge : "rate" / "polish" pour une question de notation
-    (les IA en ligne écartées par le calibrage ne répondent pas)."""
+    (les IA en ligne écartées par le calibrage ne répondent pas). skip : IA en ligne à sauter pour cette question."""
     s = get_settings()
     _TL.who = ""
     force = getattr(_TL, "force", None)
@@ -285,7 +285,7 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
     elif cloud.configured():
         # IA en ligne gratuite d'abord (rapide, gros modèle) ; tous les fournisseurs en pause ou en échec : IA locale
         out = cloud.ask(prompt, timeout=timeout, max_tokens=max_tokens, json_mode=json_mode, temperature=temperature,
-                        judge=judge)
+                        judge=judge, skip=skip)
         if out is not None:
             _TL.who = cloud.last_who()
             return out
@@ -315,16 +315,20 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
 
 
 def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrated: bool = True):
-    """Question de notation : gros modèle (OLLAMA_RATE_MODEL) d'abord, puis le petit si le gros dépasse son délai,
-    plante ou répond un JSON illisible. read(texte) → résultat ou None. Lève l'erreur si les deux échouent."""
+    """Question de notation : IA en ligne d'abord, puis gros modèle du serveur (OLLAMA_RATE_MODEL), puis le petit si le
+    gros dépasse son délai, plante ou répond un JSON illisible. read(texte) → résultat, None si illisible (ou à
+    refaire). Une réponse sans valeur d'une IA en ligne : la question passe à la suivante, pas deux fois à la même.
+    Lève l'erreur si aucune ne répond."""
     s = get_settings()
     big = rate_model()
     tries = [big, ""] if big else [""]
+    bad: set[str] = set()  # IA en ligne déjà essayées pour cette question
     err: Exception | None = None
-    for i, model in enumerate(tries):
+    while tries:
+        _TL.who = ""
         try:
-            out = read(_ask_ollama(prompt, timeout=s.llm_rate_timeout, max_tokens=max_tokens, model=model,
-                                   priority=0, temperature=0.4, judge=kind))
+            out = read(_ask_ollama(prompt, timeout=s.llm_rate_timeout, max_tokens=max_tokens, model=tries[0],
+                                   priority=0, temperature=0.4, judge=kind, skip=bad))
             if out is not None:
                 if calibrated and out[0] > 0:
                     # échelle propre à chaque IA ramenée sur la nôtre : 8 = aussi bon que nos meilleurs Shorts
@@ -336,7 +340,12 @@ def _ask_judge(prompt: str, max_tokens: int, read, kind: str = "rate", calibrate
             err = ValueError("réponse illisible")
         except Exception as e:  # noqa: BLE001
             err = e
-        if i + 1 < len(tries):
+        online = last_judge().split("|")[0]
+        if online and online not in ("ollama", "tower") and online not in bad and not getattr(_TL, "force", None):
+            bad.add(online)
+            continue
+        model = tries.pop(0)
+        if tries:
             log.info("IA %s : %s, le petit modèle %s note à sa place", model, err, s.ollama_model)
     raise err or ValueError("pas de réponse")
 
@@ -349,7 +358,10 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
     recent : titres déjà utilisés, que l'IA ne doit pas reprendre. streamer : nom à citer dans le titre.
     hint : ce que les signaux objectifs ont vu (rafale du chat, cris), donné à l'IA comme indice.
     cut : {"a", "b", "lo", "hi"} quand `text` est en phrases numérotées : l'IA choisit aussi le découpage, rendu en
-    6e élément ((debut, fin) ou None)."""
+    6e élément ((debut, fin) ou None).
+
+    Une IA qui y voit une pub ne suffit pas : il faut un mot de pub dans le texte, ou l'accord d'une 2e IA (22/12 :
+    une seule IA en ligne a fait jeter 285 bons moments, des scènes de chasse sans rien de publicitaire)."""
     which = which or provider()
     avoid = ""
     if recent:
@@ -367,16 +379,26 @@ def rate(text: str, video_title: str, which: str | None = None, guidance: str = 
         prompt = prompt.replace("\n\nÉvalue son potentiel viral", f"\n\nIndice : {hint}\n\nÉvalue son potentiel viral", 1)
     if guidance:
         prompt = guidance.strip() + "\n\n" + prompt
+    pub_by: list[str] = []  # IA qui y ont vu une pub sans aucun mot de pub dans le texte
+
+    def read(content: str):
+        out = parse(content)
+        if out is None:
+            return None
+        if calibrated and out[0] <= 0 and not sponsor.has_hint(text):
+            pub_by.append(last_judge())
+            if len(set(pub_by)) < 2:
+                raise ValueError("y voit une pub sans aucun mot de pub, une autre IA tranche")
+        return (*out, parse_cut(content)) if cut else out
+
     try:
         if which == "ollama":
-            if not cut:
-                return _ask_judge(prompt, RATE_TOKENS, parse, "rate", calibrated)
-
-            def read(content: str):
-                out = parse(content)
-                return None if out is None else (*out, parse_cut(content))
-
-            return _ask_judge(prompt, RATE_TOKENS, read, "rate", calibrated)
+            out = _ask_judge(prompt, RATE_TOKENS, read, "rate", calibrated)
+            if calibrated and out[0] > 0:
+                for who in pub_by:
+                    cloud.distrust(who, "voit de la pub partout")
+                cloud.trust(last_judge())
+            return out
     except Exception as e:
         log.warning("Notation IA échouée (%s) : %s", which, e)
     return None
@@ -470,28 +492,68 @@ Titre du clip : « {title} »
 Ce qui est dit, phrase par phrase (transcription automatique, avec des erreurs possibles) :
 {text}
 
-Écris 3 phrases à dire à l'oral, au présent, en français simple et correct :
-- "intro" (8 à 16 mots) : qui joue et dans quelle situation il est, sans dévoiler la fin ;
-- "milieu" (6 à 14 mots) : ta réaction ou une explication sur ce qui vient de se passer ; "apres" est le numéro de la
+Écris 3 phrases complètes à dire à l'oral, au présent, en français simple et correct. Tu parles du streamer à la 3e
+personne (son nom, « il » ou « elle »), jamais « tu » :
+- "intro" (8 à 16 mots) : le nom du streamer et la situation précise de ce passage, sans dévoiler la fin ;
+- "milieu" (6 à 14 mots) : une réaction ou une explication sur ce qui vient de se passer ; "apres" est le numéro de la
   phrase juste après laquelle tu la dis ;
-- "fin" (8 à 16 mots) : ton avis à toi sur son choix ou sa réaction (bien joué ou non, et pourquoi).
-Règles : aucun nom, lieu, chiffre ou événement qui n'est pas dans le texte ; ne répète pas ses phrases ; rien de
-vulgaire, pas d'emoji, de hashtag ni de guillemets. Tu n'as pas vu l'image : si le texte ne permet pas de comprendre la
-scène, laisse "intro" vide.
+- "fin" (8 à 16 mots) : un avis sur son choix ou sa réaction (bien joué ou non, et pourquoi).
+Chaque phrase doit parler d'un détail précis de ce passage : elle ne doit pas pouvoir servir à un autre clip.
+Règles : aucun nom, lieu, chiffre ou événement qui n'est pas dans le texte ; ne répète pas ses phrases ; ne recopie pas
+cette consigne ; rien de vulgaire, pas d'emoji, de hashtag ni de guillemets. Tu n'as pas vu l'image : si le texte ne
+permet pas de comprendre la scène, laisse "intro" vide.
 Réponds UNIQUEMENT en JSON : {{"intro": "<phrase>", "milieu": "<phrase>", "apres": <n° de phrase>, "fin": "<phrase>"}}"""
 
 
-def commentary(text: str, title: str, streamer: str, timeout: float = 180) -> dict:
-    """Commentaire d'un clip en 3 phrases (voir app/pipeline/commentary.py), {} si l'IA ne répond pas ou mal."""
+COMMENT_CHECK = """Voici ce qui est dit dans un extrait de live GTA 6 (transcription automatique, avec des erreurs possibles).
+Streamer : {streamer}
+\"\"\"{text}\"\"\"
+
+Une voix off a écrit ces phrases pour raconter et commenter l'extrait :
+{lines}
+
+Note chaque phrase de 0 à 10 :
+- 0 à 3 : inventée, contredite par l'extrait, sans rapport avec lui ou incompréhensible ;
+- 4 à 6 : vague, elle conviendrait à presque n'importe quel clip ;
+- 7 à 10 : juste d'après l'extrait, précise, et elle aide à comprendre ou à apprécier la scène.
+Sois sévère : une phrase fausse lue à voix haute fait fuir les spectateurs.
+Réponds UNIQUEMENT en JSON : {{{keys}}}"""
+
+
+def _json(content: str) -> dict:
+    m = re.search(r"\{.*\}", content or "", re.S)
+    data = json.loads(m.group(0)) if m else {}
+    return data if isinstance(data, dict) else {}
+
+
+def commentary(text: str, title: str, streamer: str, timeout: float = 180, skip: set[str] | frozenset[str] = frozenset()
+               ) -> dict:
+    """Commentaire d'un clip en 3 phrases (voir app/pipeline/commentary.py), {} si l'IA ne répond pas ou mal.
+    skip : IA en ligne à ne pas interroger (elles ont déjà mal répondu)."""
     if provider() != "ollama" or not text.strip():
         return {}
     try:
-        m = re.search(r"\{.*\}", _ask_ollama(COMMENT.format(text=text[:4000], title=title, streamer=streamer or "inconnu"),
-                                               timeout=timeout, max_tokens=250, temperature=0.6) or "", re.S)
-        data = json.loads(m.group(0)) if m else {}
-        return data if isinstance(data, dict) else {}
+        return _json(_ask_ollama(COMMENT.format(text=text[:4000], title=title, streamer=streamer or "inconnu"),
+                                 timeout=timeout, max_tokens=250, temperature=0.6, judge="polish", skip=skip))
     except Exception as e:
         log.warning("Commentaire IA impossible : %s", e)
+        return {}
+
+
+def check_commentary(text: str, streamer: str, lines: dict[str, str], timeout: float = 180,
+                     skip: set[str] | frozenset[str] = frozenset()) -> dict[str, float]:
+    """Relecture du commentaire par une autre IA : note de chaque phrase sur 10 (juste, précise, utile), {} si elle
+    ne répond pas."""
+    if provider() != "ollama" or not lines:
+        return {}
+    prompt = COMMENT_CHECK.format(text=text[:4000], streamer=streamer or "inconnu",
+                                  lines="\n".join(f"- {k} : {v}" for k, v in lines.items()),
+                                  keys=", ".join(f'"{k}": <note>' for k in lines))
+    try:
+        data = _json(_ask_ollama(prompt, timeout=timeout, max_tokens=80, temperature=0.2, judge="polish", skip=skip))
+        return {k: note10(data[k]) for k in lines if k in data}
+    except Exception as e:
+        log.warning("Relecture du commentaire impossible : %s", e)
         return {}
 
 

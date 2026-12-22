@@ -5,7 +5,9 @@ récit ou un commentaire ajouté (« contenu réutilisé » sinon). Essai décid
 comparent sur la page Stats (réglage « comment », jamais généralisé tout seul).
 
 L'IA écrit 3 phrases courtes à partir de ce qui est dit : la situation, une réaction au milieu, un avis à la fin. Une
-phrase qui cite un nom ou un chiffre absent de l'extrait est jetée. La voix se pose là où le streamer parle le moins,
+phrase qui cite un nom ou un chiffre absent de l'extrait, ou qui recopie notre consigne, est jetée (22/12 : le premier
+clip commenté disait « qui joue et dans quelle situation il est »). Une autre IA relit ensuite chaque phrase : fausse,
+vague ou sans rapport, elle n'est pas lue. Sans relecture, pas de voix. La voix se pose là où le streamer parle le moins,
 le son du live baisse dessous et ses sous-titres laissent la place à ceux de la voix."""
 from __future__ import annotations
 
@@ -19,14 +21,16 @@ from pathlib import Path
 import numpy as np
 
 from ..config import get_settings
-from . import engage, highlights, llm, subtitles
+from . import cloud, engage, highlights, llm, subtitles
 
 log = logging.getLogger(__name__)
 
 MIN_TOTAL = 20.0  # s : clip trop court pour être commenté
 MAX_VOICE = 0.4  # part du clip couverte par la voix au plus
 LEVEL = 0.2  # volume moyen visé de la voix : au niveau du live (-14 à -15 LUFS) après le traitement « studio »
-COPY = 5  # mots de suite identiques à ceux du streamer = phrase recopiée
+COPY = 5  # mots de suite identiques à ceux du streamer (ou de la consigne) = phrase recopiée
+TRIES = 2  # IA essayées pour écrire le commentaire
+MIN_NOTE = 7  # note minimum d'une phrase à la relecture par une autre IA
 KNOWN = "gta 6 vi grand theft auto rockstar vice city leonida lucia jason playstation xbox twitch youtube"
 
 
@@ -43,10 +47,19 @@ def _plain(text: str) -> list[str]:
     return re.findall(r"\w+", text.lower())
 
 
+def _copies(line: str, source: str) -> bool:
+    """COPY mots de suite de la phrase se trouvent dans `source`."""
+    ours, theirs = _plain(line), f" {' '.join(_plain(source))} "
+    return any(f" {' '.join(ours[i:i + COPY])} " in theirs for i in range(len(ours) - COPY + 1))
+
+
 def wanted(group: str) -> bool:
     """Tirage stable par moment : ses versions YouTube et TikTok ont toutes les deux la voix, ou aucune, et un
     montage repris après un redémarrage garde le même choix."""
     return random.Random(f"{group}-voix").random() < get_settings().comment_share
+
+
+PARROT = "recopie la consigne"
 
 
 def problem(line: str, said: str, context: str) -> str:
@@ -56,9 +69,12 @@ def problem(line: str, said: str, context: str) -> str:
         return "longueur"
     if engage.bad_title(line) or engage.looks_english(line) or re.search(r"[#@{}\[\]<>]|https?:", line):
         return "texte"
-    ours, theirs = _plain(line), f" {' '.join(_plain(said))} "
-    if any(f" {' '.join(ours[i:i + COPY])} " in theirs for i in range(len(ours) - COPY + 1)):
+    if _copies(line, llm.COMMENT):
+        return PARROT
+    if _copies(line, said):
         return "recopie le streamer"
+    if re.search(r"\b(?:tu|te|toi|ton|ta|tes)\b|\bt['’]", line, re.I):
+        return "parle à quelqu'un"  # la voix raconte le streamer à la 3e personne
     known = set(engage.words(f"{said} {context} {KNOWN}"))
     if any(d not in known for d in re.findall(r"\d+", line)):
         return "chiffre inventé"
@@ -70,23 +86,44 @@ def problem(line: str, said: str, context: str) -> str:
     return ""
 
 
+def _checked(data: dict, text: str, title: str, streamer: str, writer: str) -> dict[str, str]:
+    """Phrases du commentaire bonnes à lire, {} s'il n'y a pas au moins l'intro et une autre."""
+    out = {}
+    for k in ("intro", "milieu", "fin"):
+        line = re.sub(r"\s+", " ", str(data.get(k) or "")).strip(" «»\"")
+        why = problem(line, text, f"{title} {streamer}") if line else "vide"
+        if why:
+            log.info("Commentaire (%s) : phrase « %s » écartée (%s) : %s", writer, k, why, line[:120])
+            if why == PARROT:
+                cloud.distrust(writer, PARROT)
+        else:
+            out[k] = line
+    if "intro" not in out or len(out) < 2:  # une phrase seule n'est pas un commentaire
+        return {}
+    notes = llm.check_commentary(text, streamer, out, skip={writer.split("|")[0]})
+    for k in list(out):
+        if notes.get(k, 0) < MIN_NOTE:
+            log.info("Commentaire (%s) : phrase « %s » écartée à la relecture (%s, note %s) : %s", writer, k,
+                     llm.last_judge() or "pas de réponse", notes.get(k, "absente"), out.pop(k)[:120])
+    return out if "intro" in out and len(out) >= 2 else {}
+
+
 def write(segments: list[dict], a: float, b: float, title: str, streamer: str) -> tuple[dict[str, str], float | None]:
     """({"intro", "milieu", "fin"} vérifiés, instant de la source après lequel réagir). ({}, None) si rien de bon."""
     said = [s for s in segments if a <= (s["start"] + s["end"]) / 2 <= b and s.get("text", "").strip()]
     if not said:
         return {}, None
     text = " ".join(s["text"].strip() for s in said)
-    data = llm.commentary("\n".join(f"[{i}] ({s['start'] - a:.0f} s) {s['text'].strip()}" for i, s in enumerate(said, 1)),
-                          title, streamer)
-    out = {}
-    for k in ("intro", "milieu", "fin"):
-        line = re.sub(r"\s+", " ", str(data.get(k) or "")).strip(" «»\"")
-        why = problem(line, text, f"{title} {streamer}") if line else "vide"
-        if why:
-            log.info("Commentaire : phrase « %s » écartée (%s) : %s", k, why, line[:120])
-        else:
-            out[k] = line
-    if "intro" not in out or len(out) < 2:  # une phrase seule n'est pas un commentaire
+    numbered = "\n".join(f"[{i}] ({s['start'] - a:.0f} s) {s['text'].strip()}" for i, s in enumerate(said, 1))
+    out, data, skip = {}, {}, set()
+    for _ in range(TRIES):
+        data = llm.commentary(numbered, title, streamer, skip=skip)
+        writer = llm.last_judge()
+        out = _checked(data, text, title, streamer, writer)
+        if out or not data:
+            break
+        skip.add(writer.split("|")[0])  # une autre IA essaie
+    if not out:
         return {}, None
     try:
         n = min(max(1, int(data.get("apres"))), len(said))

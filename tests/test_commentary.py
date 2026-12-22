@@ -1,4 +1,5 @@
 """Voix qui raconte et commente la scène sur 1 clip sur 4 (essai du 22/12)."""
+import re
 import subprocess
 import wave
 
@@ -9,10 +10,22 @@ from app import experiments, worker
 from app.config import get_settings
 from app.models import Clip, Video
 from app.news.tts import Spoken, word_times
-from app.pipeline import commentary, llm, media, render, subtitles
+from app.pipeline import cloud, commentary, llm, media, render, subtitles
 
 SAID = ["Bon les gars je vole la voiture du flic", "Attends il me regarde là", "Oh non il sort son arme",
         "Je fonce dans le tunnel", "Mais il me lâche pas lui", "C'est bon je l'ai semé"]
+
+
+@pytest.fixture(autouse=True)
+def reviewer(monkeypatch):
+    """Relecture du commentaire par une autre IA : tout est bon, sauf si le test change ces notes."""
+    notes = {"intro": 8.0, "milieu": 8.0, "fin": 8.0}
+    monkeypatch.setattr(llm, "check_commentary", lambda text, streamer, lines, **k: {x: notes[x] for x in lines
+                                                                                     if x in notes})
+    monkeypatch.setattr(llm, "last_judge", lambda: "mistral|m")
+    cloud.reset()
+    yield notes
+    cloud.reset()
 
 
 def segs(step=7.0):
@@ -62,6 +75,10 @@ def test_share_is_stable_and_close_to_one_in_four(monkeypatch):
     ("Et là je fonce dans le tunnel comme un malade.", "recopie le streamer"),
     ("He is stealing the car and the police is behind him.", "texte"),
     ("Regarde ça #gta6 c'est vraiment incroyable non", "texte"),
+    # 22/12, premier clip commenté : l'IA avait recopié notre consigne, ou parlait au spectateur
+    ("tu n'as pas vu l'image", "recopie la consigne"),
+    ("T'as toujours des choses à faire.", "parle à quelqu'un"),
+    ("Il fonce, va-t-il vraiment semer la police comme ça ?", ""),
 ])
 def test_lines_are_checked(line, why):
     assert commentary.problem(line, " ".join(SAID), "Michou vole un flic dans GTA 6 Michou") == why
@@ -77,6 +94,49 @@ def test_write_needs_a_real_commentary(monkeypatch):
     assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None)
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: {})  # IA muette
     assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None)
+
+
+def test_copied_instructions_are_never_read(monkeypatch):
+    template = [x.split(") : ")[1].split(" ;")[0].strip(".") for x in llm.COMMENT.split("\n- ")[1:]]
+    assert len(template) == 3
+    for line in template:
+        assert commentary.problem(re.sub(r"\s+", " ", line)[:90], " ".join(SAID), "") != ""
+    seen = []
+    parrot = {"intro": "Le nom du streamer et la situation précise de ce passage", "milieu": GOOD["milieu"],
+              "fin": "un avis sur son choix ou sa réaction", "apres": 2}
+
+    def ask(*a, skip=(), **k):
+        seen.append(set(skip))
+        return dict(GOOD) if skip else parrot
+    monkeypatch.setattr(llm, "commentary", ask)
+    lines, _ = commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")
+    assert set(lines) == {"intro", "milieu", "fin"} and seen == [set(), {"mistral"}]  # une autre IA a réécrit
+    assert cloud._state("mistral").strikes == 2
+
+
+def test_another_ai_checks_every_line(monkeypatch, reviewer):
+    monkeypatch.setattr(llm, "commentary", lambda *a, **k: dict(GOOD))
+    reviewer["milieu"] = 5.0  # vague
+    assert set(commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")[0]) == {"intro", "fin"}
+    reviewer["intro"] = 2.0  # inventée : sans intro, pas de voix
+    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None)
+    reviewer.clear()  # personne pour relire : pas de voix
+    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None)
+
+
+def test_check_question_and_answer(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(llm, "provider", lambda: "ollama")
+    asked = {}
+
+    def ask(prompt, **k):
+        asked.update(k, prompt=prompt)
+        return '{"intro": "8/10", "fin": 3}'
+    monkeypatch.setattr(llm, "_ask_ollama", ask)
+    got = llm.check_commentary("Je vole la voiture", "Michou", {"intro": "Michou vole.", "fin": "Bien joué."}, skip={"zai"})
+    assert got == {"intro": 8.0, "fin": 3.0} and asked["skip"] == {"zai"} and "- fin : Bien joué." in asked["prompt"]
+    monkeypatch.setattr(llm, "_ask_ollama", lambda *a, **k: "je ne sais pas")
+    assert llm.check_commentary("x", "Michou", {"intro": "y"}) == {}
 
 
 def test_voice_avoids_the_streamer(monkeypatch, tmp_path):
