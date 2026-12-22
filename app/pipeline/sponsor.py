@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -142,10 +143,13 @@ def on_screen(src: Path, start: float, end: float, every: float | None = None) -
     if not s.sponsor_ocr or not ocr_available():
         return False
     every = every or s.sponsor_ocr_every
+    # tesseract prend tous les cœurs par défaut : le 22/12, le contrôle de la file au démarrage a ralenti l'IA du
+    # serveur au point de lui faire dépasser 7 fois son délai de 5 min
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
     with tempfile.TemporaryDirectory() as tmp:
         try:
             subprocess.run(
-                ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}",
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "2", "-ss", f"{start:.2f}", "-t", f"{end - start:.2f}",
                  "-i", str(src), "-vf", f"fps=1/{every},scale=1280:-2,format=gray", f"{tmp}/f%03d.png"],
                 check=True, timeout=300)
         except Exception as e:
@@ -154,7 +158,7 @@ def on_screen(src: Path, start: float, end: float, every: float | None = None) -
         for img in sorted(Path(tmp).glob("f*.png")):
             try:
                 out = subprocess.run(["tesseract", str(img), "stdout", "-l", "fra+eng", "--psm", "11"],
-                                     capture_output=True, text=True, timeout=60).stdout
+                                     capture_output=True, text=True, timeout=60, env=env).stdout
             except Exception as e:
                 log.debug("OCR échoué : %s", e)
                 return False

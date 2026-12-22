@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     # 14/12 : 24 notations échouées en 8 h (délai dépassé). Les questions passent maintenant une par une (les
     # notes et relectures avant les scripts d'actu), le délai ne compte plus l'attente, la réponse est bornée et,
     # si le gros modèle ne répond pas, le petit (OLLAMA_MODEL) note à sa place.
-    llm_rate_timeout: float = 300  # s max pour une note / relecture par le gros modèle (puis le petit essaie)
+    llm_rate_timeout: float = 180  # s max pour une note / relecture par le gros modèle (58 s en moyenne), puis le petit
     llm_keep_alive: str = "15m"  # gros modèle gardé en mémoire entre deux notes (rechargé à chaque fois avant)
     # Notation par critères (accroche, compréhension, émotion, chute) mélangée à la note globale : moins de bruit
     # qu'une note unique d'un petit modèle. 0 = note globale seule.
@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     # sert plus que de secours. Quota gratuit épuisé ou erreur : ce fournisseur est mis en pause et le suivant répond.
     # Une clé vide = fournisseur ignoré. <NOM>_MODEL impose un modèle (sinon choisi dans la liste du fournisseur).
     llm_api_order: str = ("groq,cerebras,nvidia,mistral,gemini,zai,vercel,munito,cloudflare,gonka,inferbase,"
-                          "freeinference,logfare,merkium,llmkiwi,zro,kilo,routeway,requesty,anyapi,bazaarlink,"
+                          "freeinference,logfare,merkium,zro,kilo,routeway,requesty,anyapi,bazaarlink,"
                           "together,openrouter,cohere")
     groq_api_key: str = ""  # console.groq.com/keys
     groq_model: str = ""
@@ -95,8 +95,6 @@ class Settings(BaseSettings):
     logfare_model: str = ""
     merkium_api_key: str = ""  # merkium.nl
     merkium_model: str = ""
-    llmkiwi_api_key: str = ""  # llm.kiwi
-    llmkiwi_model: str = ""
     zro_api_key: str = ""  # zro.moonmath.ai
     zro_model: str = ""
     kilo_api_key: str = ""  # kilo.ai

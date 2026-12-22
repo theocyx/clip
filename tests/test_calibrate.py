@@ -416,3 +416,32 @@ def test_ai_that_sees_ads_everywhere_is_found_by_calibration(shorts, net, monkey
     assert not calibrate.usable("groq|openai/gpt-oss-120b", "polish")
     calibrate.save({k: v for k, v in calibrate.load().items() if k.endswith("|rate")})
     assert calibrate.default_shift("rate") is None
+
+
+def test_new_ai_waits_for_its_calibration():
+    """22/12 : une IA jamais calibrée jugeait avec tout son quota ; il n'en restait plus pour la calibrer."""
+    t = time.time()
+    entry = {"shift": 3, "ok": False, "at": t}
+    try:
+        calibrate.save({"a|m|polish": entry, "b|m|polish": entry, "ollama|g|polish": entry})
+        assert calibrate.usable("new|m", "polish")  # trop peu d'IA calibrées pour s'en passer
+        calibrate.save({"a|m|polish": entry, "b|m|polish": entry, "c|m|polish": entry})
+        assert not calibrate.usable("new|m", "polish") and calibrate.usable("a|m", "polish")
+        assert calibrate.usable("new|m", "rate")
+    finally:
+        calibrate.save({})
+
+
+def test_reviews_by_a_worthless_ai_are_redone(monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "polish", True)
+    monkeypatch.setattr(s, "polish_average", True)
+    monkeypatch.setattr(s, "publish_min_llm", 8)
+    bad = {"llm": 9.0, "polished": True, "polish_score": 6.2, "polish_cal": True, "polish_by": calibrate.WORTHLESS[0]}
+    assert curate.note_reason(bad, 8) != ""  # recalé à tort
+    info = curate.forget_bad_review(bad)
+    assert info == {"llm": 9.0} and curate.note_reason(info, 8) == ""
+    good = {**bad, "polish_by": "routeway|m"}
+    assert curate.forget_bad_review(good) is good
+    clip, video = Clip(video_id=1, group="g", start=0, end=40, title="Il vole un avion GTA 6"), Video(key="k", url="u", title="GTA 6")
+    assert curate.publish_block(Post(clip_id=1, platform="youtube"), clip, video, bad) == "En attente de la relecture par l'IA"
