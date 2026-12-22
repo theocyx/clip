@@ -357,8 +357,47 @@ def _zn(x: np.ndarray) -> np.ndarray:
     return out
 
 
+ERA_DAYS = 3  # un Short est comparé à ceux publiés à ± N jours
+ERA_MIN = 5  # Shorts voisins au moins (sinon les plus proches dans le temps)
+
+
+def _era_medians(rows: list[tuple[int, PostStat]]) -> np.ndarray:
+    """Pour chaque relevé d'une plateforme, la médiane des vues des Shorts de la même période."""
+    views = np.array([st.views for _, st in rows], float)
+    at = [getattr(st, "fetched_at", None) for _, st in rows]  # relevés au même âge : même écart qu'à la publication
+    if len(rows) < ERA_MIN or None in at:
+        return np.full(len(rows), float(np.median(views)) if len(rows) else 0.0)
+    t = np.array([a.timestamp() / 86400 for a in at])
+    out = np.empty(len(rows))
+    for i in range(len(rows)):
+        gap = np.abs(t - t[i])
+        near = gap <= ERA_DAYS
+        if near.sum() < ERA_MIN:
+            near = gap <= np.sort(gap)[ERA_MIN - 1]
+        out[i] = np.median(views[near])
+    return out
+
+
+def _log_relative(rows: list[tuple[int, PostStat]]) -> np.ndarray:
+    """log(vues / médiane de la période) : 0 = Short normal pour sa plateforme à ce moment-là. Les vues d'une chaîne
+    montent et retombent (hype GTA 6, réglages) : TikTok faisait 240 vues par vidéo le 16/12 et 760 le 21/12. Sans
+    ce rapport, un streamer passait pour bon parce qu'il avait été publié la bonne semaine."""
+    views = np.array([st.views for _, st in rows], float)
+    return np.log1p(views) - np.log1p(_era_medians(rows))
+
+
+def relative_views() -> dict[int, float]:
+    """{clip_id: vues par rapport aux Shorts de la même plateforme et de la même période} (1 = normal, 2 = le double)."""
+    logs: dict[int, list[float]] = {}
+    for rows in _rows_at_age().values():
+        if rows:
+            for (cid, _), x in zip(rows, _log_relative(rows)):
+                logs.setdefault(cid, []).append(float(x))
+    return {cid: float(np.exp(np.mean(v))) for cid, v in logs.items()}
+
+
 def performances() -> dict[int, float]:
-    """{clip_id: performance 0-1}, comparée aux autres clips de la même plateforme.
+    """{clip_id: performance 0-1}, comparée aux autres clips de la même plateforme et de la même période.
 
     Les vues décident (c'est l'objectif) ; la rétention et les interactions ne comptent qu'à partir de
     LEARN_RET_MIN_VIEWS vues : un Short à 1 vue regardé à 95 % passait avant pour un de nos meilleurs."""
@@ -374,7 +413,7 @@ def performances() -> dict[int, float]:
         eng = np.where(enough, [interaction_rate(st) for _, st in rows], np.nan)
         ret = np.array([st.avg_view_pct if st.avg_view_pct is not None and ok else np.nan
                         for (_, st), ok in zip(rows, enough)], float)
-        zv = _z(np.log1p(views))
+        zv = _z(_log_relative(rows))
         score = 0.8 * zv + 0.2 * _zn(eng)
         if np.isfinite(ret).sum() >= 3:  # la rétention décide de la diffusion des Shorts
             score = 0.6 * zv + 0.15 * _zn(eng) + 0.25 * _zn(ret)
@@ -435,7 +474,7 @@ def _clip_rows(perf: dict[int, float]) -> list[dict]:
         for p in s.exec(select(Post).where(col(Post.clip_id).in_(list(perf)), Post.published_at != None)  # noqa: E711
                         .order_by(col(Post.published_at))).all():
             published.setdefault(p.clip_id, p.published_at)
-    views = views_at_age()
+    views, relative = views_at_age(), relative_views()
     tz = ZoneInfo(get_settings().timezone)
     rows = []
     for cid, p in perf.items():
@@ -449,7 +488,7 @@ def _clip_rows(perf: dict[int, float]) -> list[dict]:
         at = published.get(cid)
         rows.append({**info, "clip_id": cid, "perf": p, "title": c.title or info.get("title") or "",
                      "duration": c.end - c.start, "source": sources.get(v.source_id, "") if v else "",
-                     "views": views.get(cid),
+                     "views": views.get(cid), "relative": relative.get(cid),
                      "hour": at.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).hour if at else None})
     return rows
 
@@ -481,7 +520,7 @@ def _streamers(groups: dict[str, list[int]], overall: int, min_n: int = 3) -> st
         return ""
     parts = [f"à privilégier : {', '.join(good)}"] if good else []
     parts += [f"à éviter : {', '.join(bad)}"] if bad else []
-    return f"Streamers (médiane de la chaîne {overall} vues) : " + " ; ".join(parts) + "."
+    return f"Streamers (médiane de la chaîne {overall} vues, à période et plateforme égales) : " + " ; ".join(parts) + "."
 
 
 def _dur_label(d: float) -> str:
@@ -510,6 +549,9 @@ def playbook(rows: list[dict]) -> tuple[list[str], dict]:
         return [], {}
     views = [r["views"] for r in rows]
     overall = _med(views)
+    # vues ramenées au niveau actuel de la chaîne, à plateforme et période égales : sinon « 30-45 s » (YouTube) contre
+    # « 60 s et plus » (TikTok) compare deux plateformes, et un streamer récent profite d'une bonne semaine
+    fair = lambda r: int(round(r["relative"] * overall)) if r.get("relative") is not None else r["views"]  # noqa: E731
     goal = {"goal": cfg.view_goal, "median": overall, "best": int(max(views)),
             "over_goal": sum(v >= cfg.view_goal for v in views), "n": len(rows)}
 
@@ -518,7 +560,7 @@ def playbook(rows: list[dict]) -> tuple[list[str], dict]:
         for r in rows:
             k = key(r)
             if k:
-                out.setdefault(k, []).append(r["views"])
+                out.setdefault(k, []).append(fair(r))
         return out
 
     exp = lambda r, k: (r.get("exp") or {}).get(k) if isinstance(r.get("exp"), dict) else None  # noqa: E731
@@ -609,7 +651,8 @@ def learn(force: bool = False) -> dict:
     # 3. Durée idéale
     buckets = []
     for lo, hi, center in DURATION_BUCKETS:
-        vals = [r["perf"] for r in rows if lo <= r["duration"] < hi]
+        # la version courte faite pour YouTube a sa propre durée (YT_CLIP_*) : elle ne règle pas celle-ci
+        vals = [r["perf"] for r in rows if lo <= r["duration"] < hi and r.get("platform") != "youtube"]
         if len(vals) >= 3:
             buckets.append((float(np.mean(vals)), center, lo, hi, len(vals)))
     out["clip_target"] = prev["clip_target"]
@@ -643,7 +686,7 @@ def learn(force: bool = False) -> dict:
     by_src: dict[str, list[float]] = {}
     for r in rows:
         if r["source"]:
-            by_src.setdefault(r["source"], []).append(r["views"] if r.get("views") is not None else r["perf"])
+            by_src.setdefault(r["source"], []).append(r["relative"] if r.get("relative") is not None else r["perf"])
     ranked = sorted(((np.median(v), k) for k, v in by_src.items() if len(v) >= 3), reverse=True)
     if len(ranked) >= 2:
         insights.append(f"Meilleure source : {ranked[0][1]} ; la moins bonne : {ranked[-1][1]}.")
