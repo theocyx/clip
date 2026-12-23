@@ -189,3 +189,18 @@ def test_titles_cleaned_and_vulgar_rejected():
     # même si la transcription est grossière, le titre final reste propre
     t = engage.fix_title("Putain le cul", LIVE, [], "putain de merde il a niqué la voiture")
     assert not engage.bad_title(t), t
+
+
+def test_donation_thanks_never_become_a_title():
+    """23/12 : un bon titre remplacé par « GTA 6 : Merci Artéry pour tes 6 euros. » (la phrase avait un mot fort)."""
+    text = "Merci Artéry pour tes 6 euros. Il fonce dans le mur avec la voiture de police. Merci à toi pour le sub !"
+    assert engage.content_title(text, LIVE) == "GTA 6 : Il fonce dans le mur avec la voiture de police."
+    assert engage.fix_title("#GTAVI Live Stream 137 Heures", LIVE, [], text, "") == \
+        "GTA 6 : Il fonce dans le mur avec la voiture de police."
+    assert "Merci" not in engage.fix_title("#GTAVI Live Stream 137 Heures", LIVE, [], "Merci Artéry pour tes 6 euros.",
+                                           "Il saute de l'avion 😱")
+    assert engage.pick_quote("Merci Artéry pour tes 6 euros", text) != "Merci Artéry pour tes 6 euros"
+    for said in ("Merci Artéry pour tes 6 euros", "merci à Léo pour les 12 mois", "Merci pour le raid", "Merci pour le sub"):
+        assert engage.bad_title(said)
+    for fine in ("Michou dit merci à la police dans GTA 6", "Il le remercie puis vole sa voiture", "GTA 6 : 6 mois de prison"):
+        assert not engage.bad_title(fine)
