@@ -486,3 +486,30 @@ def test_ai_that_always_gives_the_same_note_is_ignored(net):
     seq = iter([6.2] * 7 + [6.3] + [6.2] * 7)
     handlers["groq"] = lambda body: answer(json.dumps({"score": next(seq)}))
     assert [llm.polish(HUNT, "titre")[0] for _ in range(15)].count(7) == 0  # notes proches mais pas figées
+
+
+def test_commentary_is_written_by_a_strong_ai_or_not_at_all(net, monkeypatch):
+    calls, _, handlers = net
+    s = get_settings()
+    monkeypatch.setattr(s, "gemini_api_key", "k")
+    monkeypatch.setattr(s, "comment_share", 0.25)
+    text = '{"intro": "a", "milieu": "b", "fin": "c", "apres": 1}'
+    handlers["gemini"] = lambda body: answer(text)
+    assert llm.rate(HUNT, "GTA 6", "ollama") and "gemini" not in posts(calls)  # ses 10 réponses par jour sont gardées
+    calls.clear()
+    assert llm.commentary("[1] il vole", "t", "Michou")["intro"] == "a" and posts(calls) == ["gemini"]
+    for name in ("groq", "mistral", "gemini"):
+        handlers[name] = lambda body: resp(503)
+    calls.clear()
+    monkeypatch.setattr(llm, "provider", lambda: "ollama")
+    assert llm.commentary("[1] il vole", "t", "Michou") == {} and posts(calls) == ["gemini", "mistral", "groq"]
+    assert llm.check_commentary("il vole", "Michou", {"intro": "Il vole."}) == {} and posts(calls)[-1] == "ollama"
+
+
+def test_clip_with_a_voice_written_by_the_server_is_withdrawn():
+    from app import curate
+    from app.models import Clip, Video
+    clip, video = Clip(video_id=1, group="g", start=0, end=40, title="Il vole un avion GTA 6"), Video(key="k", url="u", title="GTA 6")
+    info = {"llm": 9.5, "polished": True, "comment_text": "Il partage un site, ce qui montre son côté servi."}
+    assert "Voix" in curate.reason(clip, video, info, floor=8)
+    assert curate.reason(clip, video, {**info, "comment_by": "gemini|g"}, floor=8) == ""

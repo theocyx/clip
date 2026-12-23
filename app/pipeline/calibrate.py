@@ -131,6 +131,14 @@ def calibrated(who: str, kind: str) -> bool:
     return f"{who}|{kind}" in load() or default_shift(kind) is not None
 
 
+def has_veto(who: str, kind: str = "polish") -> bool:
+    """La relecture de cette IA peut-elle recaler un clip bien noté ? Non si elle est hors échelle, ou si son
+    calibrage montre qu'elle ne distingue pas nos meilleurs Shorts des pires (23/12 : l'IA du serveur, 7,05 contre
+    7,0, recalait 31 moments sur 35, au hasard). Le clip doit toujours atteindre PUBLISH_MIN_LLM à la 1re lecture."""
+    c = load().get(f"{who}|{kind}") if get_settings().llm_calib else None
+    return calibrated(who, kind) and (c is None or bool(c.get("ok", True)))
+
+
 # ---------- Jeu de référence : nos Shorts GTA publiés, les plus vus et les moins vus ----------
 
 def _ass_lines(path: Path) -> list[tuple[float, str]]:
@@ -242,7 +250,7 @@ def reference(n: int | None = None, min_age_days: float = 2) -> tuple[list[dict]
 def judges() -> list[str]:
     """IA à calibrer, désignées comme dans llm.forced() : fournisseurs en ligne configurés, puis l'IA locale."""
     from . import cloud
-    out = [p.name for p in cloud.providers()]
+    out = [p.name for p in cloud.providers() if not cloud.reserved(p.name)]
     s = get_settings()
     if s.llm_calib_local and s.ollama_url:
         out.append("local")

@@ -263,10 +263,11 @@ def forced(judge: str):
 
 def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None, num_ctx: int = 4096,
                 model: str = "", json_mode: bool = True, temperature: float = 0.5, priority: int = 2,
-                judge: str | None = None, skip: set[str] | frozenset[str] = frozenset()) -> str:
+                judge: str | None = None, skip: set[str] | frozenset[str] = frozenset(), local: bool = True) -> str:
     """priority : 0 = notes et relectures des clips (passent d'abord), 2 = le reste. Le délai ne compte que le
     temps de réponse de l'IA, pas l'attente de son tour. judge : "rate" / "polish" pour une question de notation
-    (les IA en ligne écartées par le calibrage ne répondent pas). skip : IA en ligne à sauter pour cette question."""
+    (les IA en ligne écartées par le calibrage ne répondent pas). skip : IA en ligne à sauter pour cette question.
+    local=False : jamais l'IA du serveur (trop faible pour cette question), RuntimeError si aucune autre ne répond."""
     s = get_settings()
     _TL.who = ""
     force = getattr(_TL, "force", None)
@@ -295,6 +296,8 @@ def _ask_ollama(prompt: str, timeout: float = 600, max_tokens: int | None = None
         if out is not None:
             _TL.who = "tower|llm"
             return out
+    if not local:
+        raise RuntimeError("aucune IA assez forte ne répond en ce moment")
     if not s.ollama_url:
         raise RuntimeError("IA indisponible (tour gaming éteinte, pas d'Ollama sur le serveur)")
     # think: false : Qwen 3.5 « réfléchit » par défaut (lent, et casse parfois le JSON)
@@ -560,13 +563,14 @@ def _json(content: str) -> dict:
 def commentary(text: str, title: str, streamer: str, timeout: float = 180, skip: set[str] | frozenset[str] = frozenset()
                ) -> dict:
     """Commentaire d'un clip en 3 phrases (voir app/pipeline/commentary.py), {} si l'IA ne répond pas ou mal.
-    skip : IA en ligne à ne pas interroger (elles ont déjà mal répondu)."""
+    Jamais écrit par l'IA du serveur : le 23/12, ses phrases étaient plates et parfois fausses (« ce qui montre son
+    côté servi »). skip : IA en ligne à ne pas interroger (elles ont déjà mal répondu)."""
     if provider() != "ollama" or not text.strip():
         return {}
     try:
         return _json(_ask_ollama(COMMENT.format(text=text[:4000], title=title, streamer=streamer or "inconnu"),
-                                 timeout=timeout, max_tokens=250, temperature=0.6, judge="polish", skip=skip,
-                                 model=rate_model()))
+                                 timeout=timeout, max_tokens=250, temperature=0.6, judge="write", skip=skip,
+                                 local=False))
     except Exception as e:
         log.warning("Commentaire IA impossible : %s", e)
         return {}
@@ -582,7 +586,7 @@ def check_commentary(text: str, streamer: str, lines: dict[str, str], timeout: f
                                   lines="\n".join(f"- {k} : {v}" for k, v in lines.items()),
                                   keys=", ".join(f'"{k}": <note>' for k in lines))
     try:
-        data = _json(_ask_ollama(prompt, timeout=timeout, max_tokens=80, temperature=0.2, judge="polish", skip=skip,
+        data = _json(_ask_ollama(prompt, timeout=timeout, max_tokens=80, temperature=0.2, judge="write", skip=skip,
                                  model=rate_model()))
         return {k: note10(data[k]) for k in lines if k in data}
     except Exception as e:

@@ -445,3 +445,26 @@ def test_reviews_by_a_worthless_ai_are_redone(monkeypatch):
     assert curate.forget_bad_review(good) is good
     clip, video = Clip(video_id=1, group="g", start=0, end=40, title="Il vole un avion GTA 6"), Video(key="k", url="u", title="GTA 6")
     assert curate.publish_block(Post(clip_id=1, platform="youtube"), clip, video, bad) == "En attente de la relecture par l'IA"
+
+
+def test_blind_second_reading_can_not_refuse_a_clip(monkeypatch):
+    """23/12 : l'IA du serveur, qui donne 7,05 à nos meilleurs Shorts et 7,0 aux pires, recalait 31 moments sur 35."""
+    s = get_settings()
+    for k, v in {"polish": True, "polish_average": True, "publish_min_llm": 8, "llm_calib": True}.items():
+        monkeypatch.setattr(s, k, v)
+    t = time.time()
+    clip = Clip(video_id=1, group="g", start=0, end=40, title="Il vole un avion GTA 6")
+    monkeypatch.setattr(llm, "polish", lambda *a, **k: (6.8, "Il rate son décollage GTA 6", ""))
+    try:
+        calibrate.save({"ollama|gemma|polish": {"shift": 0.95, "ok": False, "at": t},
+                        "routeway|m|polish": {"shift": 1.5, "ok": True, "at": t}})
+        monkeypatch.setattr(llm, "last_judge", lambda: "ollama|gemma")
+        info = curate.polish(clip, {"llm": 8.6, "text": "alors là"}, [], "")
+        assert curate.note_reason(info, 8) == "" and curate.final_note(info) == 8.6
+        assert info["polished_title"] == "Il rate son décollage GTA 6"  # le titre, lui, est repris
+        info = curate.polish(clip, {"llm": 7.6, "text": "alors là"}, [], "")
+        assert "trop basse" in curate.note_reason(info, 8)  # le minimum de 8 ne bouge pas
+        monkeypatch.setattr(llm, "last_judge", lambda: "routeway|m")  # elle sait trier : elle peut recaler
+        assert "relecture" in curate.note_reason(curate.polish(clip, {"llm": 8.6, "text": "alors là"}, [], ""), 8)
+    finally:
+        calibrate.save({})

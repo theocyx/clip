@@ -199,6 +199,14 @@ def providers() -> list[Provider]:
     return out
 
 
+WRITERS = ("gemini", "mistral", "groq")  # les meilleures en français, demandées d'abord pour écrire le commentaire
+
+
+def reserved(name: str) -> bool:
+    """Gemini ne donne qu'une dizaine de réponses par jour : gardées pour écrire la voix qui commente les clips."""
+    return name == "gemini" and get_settings().comment_share > 0
+
+
 def configured() -> bool:
     return bool(providers())
 
@@ -255,7 +263,7 @@ def ready(judge: str | None = None) -> bool:
     now = time.time()
     for p in providers():
         st = _state(p.name)
-        if st.pause_until > now:
+        if st.pause_until > now or (judge != "write" and reserved(p.name)):
             continue
         if judge:
             if st.judge_off > now:
@@ -446,13 +454,17 @@ def ask(prompt: str, timeout: float = 120, max_tokens: int | None = None, json_m
     """Réponse du premier fournisseur disponible, None si aucun n'a répondu (l'appelant passe à l'IA locale).
     only : ce fournisseur seulement (calibrage). judge : "rate" (note) ou "polish" (relecture) : les IA que le
     calibrage écarte pour cette consigne (elles ne distinguent pas nos bons Shorts des mauvais) sont sautées.
+    judge="write" : écriture du commentaire, WRITERS d'abord (le calibrage mesure l'art de noter, pas d'écrire).
     skip : fournisseurs à sauter pour cette question (leur réponse ne valait rien)."""
     from . import calibrate
     s = get_settings()
     timeout = min(timeout, s.llm_api_timeout)
     _TL.who = ""
-    for p in providers():
-        if (only and p.name != only) or p.name in skip:
+    todo = providers()
+    if judge == "write":
+        todo.sort(key=lambda p: WRITERS.index(p.name) if p.name in WRITERS else len(WRITERS))
+    for p in todo:
+        if (only and p.name != only) or p.name in skip or (judge != "write" and reserved(p.name)):
             continue
         if _state(p.name).pause_until > time.time():
             continue
