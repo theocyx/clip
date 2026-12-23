@@ -41,6 +41,7 @@ class Line:
     end: float
     words: list[dict]  # [{start, end, word}] en temps du clip monté
     text: str
+    by: str = ""  # IA qui l'a écrite
 
 
 def _plain(text: str) -> list[str]:
@@ -108,14 +109,16 @@ def _checked(data: dict, text: str, title: str, streamer: str, writer: str) -> d
     return out if "intro" in out and len(out) >= 2 else {}
 
 
-def write(segments: list[dict], a: float, b: float, title: str, streamer: str) -> tuple[dict[str, str], float | None]:
-    """({"intro", "milieu", "fin"} vérifiés, instant de la source après lequel réagir). ({}, None) si rien de bon."""
+def write(segments: list[dict], a: float, b: float, title: str, streamer: str
+          ) -> tuple[dict[str, str], float | None, str]:
+    """({"intro", "milieu", "fin"} vérifiés, instant de la source après lequel réagir, IA qui a écrit).
+    ({}, None, "") si rien de bon."""
     said = [s for s in segments if a <= (s["start"] + s["end"]) / 2 <= b and s.get("text", "").strip()]
     if not said:
-        return {}, None
+        return {}, None, ""
     text = " ".join(s["text"].strip() for s in said)
     numbered = "\n".join(f"[{i}] ({s['start'] - a:.0f} s) {s['text'].strip()}" for i, s in enumerate(said, 1))
-    out, data, skip = {}, {}, set()
+    out, data, skip, writer = {}, {}, set(), ""
     for _ in range(TRIES):
         data = llm.commentary(numbered, title, streamer, skip=skip)
         writer = llm.last_judge()
@@ -124,12 +127,12 @@ def write(segments: list[dict], a: float, b: float, title: str, streamer: str) -
             break
         skip.add(writer.split("|")[0])  # une autre IA essaie
     if not out:
-        return {}, None
+        return {}, None, ""
     try:
         n = min(max(1, int(data.get("apres"))), len(said))
     except (TypeError, ValueError):
         n = (len(said) + 1) // 2
-    return out, float(said[n - 1]["end"])
+    return out, float(said[n - 1]["end"]), writer
 
 
 def _level(wav: Path) -> None:
@@ -168,7 +171,7 @@ def build(segments: list[dict], a: float, b: float, teaser: tuple[float, float] 
     total = sum(y - x for x, y in pieces)
     if total < MIN_TOTAL:
         return []
-    lines, after = write(segments, a, b, title, streamer)
+    lines, after, writer = write(segments, a, b, title, streamer)
     if not lines:
         return []
     if speak is None:
@@ -211,8 +214,8 @@ def build(segments: list[dict], a: float, b: float, teaser: tuple[float, float] 
         wav, dur, ws, text = read[k]
         t = round(placed[k], 2)
         res.append(Line(wav, t, round(t + dur, 2),
-                        [{"start": w["start"] + t, "end": w["end"] + t, "word": w["word"]} for w in ws], text))
-    log.info("Clip commenté : %s", " / ".join(f"{x.start:.0f} s « {x.text} »" for x in res))
+                        [{"start": w["start"] + t, "end": w["end"] + t, "word": w["word"]} for w in ws], text, writer))
+    log.info("Clip commenté par %s : %s", writer, " / ".join(f"{x.start:.0f} s « {x.text} »" for x in res))
     return res
 
 

@@ -111,6 +111,9 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
         return news_reason(clip, info)
     if engage.has_placeholder(info.get("hook") or info.get("title", "")):
         return "Accroche ratée incrustée dans la vidéo (« X » au lieu du nom du streamer)"
+    if info.get("comment_text") and not info.get("comment_by"):
+        # 23/12 : les premiers commentaires, écrits par l'IA du serveur, étaient plats et parfois faux
+        return "Voix de commentaire ratée (écrite par l'IA du serveur)"
     if not cfg.allow_parts and clip.part_count > 1:
         return "Clip en plusieurs parties (la suite n'est presque jamais vue en Shorts)"
     floor = base_min() if floor is None else floor
@@ -137,8 +140,8 @@ def forget_bad_review(info: dict) -> dict:
 
 
 def second_note(info: dict) -> float | None:
-    """Note de relecture, seulement si elle est sur notre échelle (IA calibrée pour relire). Une relecture hors
-    échelle est ignorée : le 18/12, le petit modèle local relisait avec une médiane de 5,5 (1re lecture : 7,4) et
+    """Note de relecture, seulement si elle est sur notre échelle et vient d'une IA qui distingue nos bons Shorts des
+    mauvais (calibrate.has_veto). Sinon elle ne sert qu'au titre et à la question : le 18/12, le petit modèle local relisait avec une médiane de 5,5 (1re lecture : 7,4) et
     la moyenne des deux recalait 75 clips sur 96. Absent (clips d'avant le 18/12) = considérée sur l'échelle."""
     if info.get("polish_cal") is False:
         return None
@@ -246,7 +249,7 @@ def polish(clip: Clip, info: dict, recent: list[str], guidance: str) -> dict | N
     from .pipeline import calibrate
     who = llm.last_judge()
     out = {**info, "polished": True, "polish_score": min(10.0, round(note + bonus, 1)), "polish_raw": note,
-           "title_before": base, "polish_by": who, "polish_cal": calibrate.calibrated(who, "polish")}
+           "title_before": base, "polish_by": who, "polish_cal": calibrate.has_veto(who)}
     title = engage.tidy_title(title)
     citation = (info.get("exp") or {}).get("title") == "citation"  # essai du style de titre : on le garde tel quel
     if title and not citation and not engage.too_close(title, "", recent) and not engage.bad_title(title) \

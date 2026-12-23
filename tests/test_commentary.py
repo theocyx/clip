@@ -86,14 +86,14 @@ def test_lines_are_checked(line, why):
 
 def test_write_needs_a_real_commentary(monkeypatch):
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: dict(GOOD))
-    lines, after = commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")
+    lines, after, by = commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")
     assert set(lines) == {"intro", "milieu", "fin"} and after == segs()[2]["end"]
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: {**GOOD, "intro": ""})
-    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None)
+    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None, "")
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: {"intro": GOOD["intro"]})
-    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None)
+    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None, "")
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: {})  # IA muette
-    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None)
+    assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None, "")
 
 
 def test_copied_instructions_are_never_read(monkeypatch):
@@ -109,7 +109,7 @@ def test_copied_instructions_are_never_read(monkeypatch):
         seen.append(set(skip))
         return dict(GOOD) if skip else parrot
     monkeypatch.setattr(llm, "commentary", ask)
-    lines, _ = commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")
+    lines, *_ = commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")
     assert set(lines) == {"intro", "milieu", "fin"} and seen == [set(), {"mistral"}]  # une autre IA a réécrit
     assert cloud._state("mistral").strikes == 2
 
@@ -119,9 +119,9 @@ def test_another_ai_checks_every_line(monkeypatch, reviewer):
     reviewer["milieu"] = 5.0  # vague
     assert set(commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")[0]) == {"intro", "fin"}
     reviewer["intro"] = 2.0  # inventée : sans intro, pas de voix
-    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None)
+    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None, "")
     reviewer.clear()  # personne pour relire : pas de voix
-    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None)
+    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou") == ({}, None, "")
 
 
 def test_check_question_and_answer(monkeypatch):
@@ -270,6 +270,7 @@ def test_clip_is_rendered_with_its_voice(monkeypatch, tmp_path):
     info = _moment_rendered(monkeypatch, tmp_path, "voix:ok", lambda *a, **k: seen.append(k.get("voice")))
     assert len(seen[0]) == 3 and seen[0][0].text == GOOD["intro"]
     assert info["comment_text"].startswith(GOOD["intro"]) and info["exp"]["comment"] == "on"
+    assert info["comment_by"] == "mistral|m"
 
 
 def test_clip_is_rendered_without_voice_if_the_mix_fails(monkeypatch, tmp_path):

@@ -308,7 +308,7 @@ def make(video_id: int, item: feeds.Item) -> int | None:
     if sc is None:
         _set(video_id, status="skipped", error="Script refusé ou IA indisponible", progress=0)
         return None
-    if not story and sc.score < s.news_min_score:  # une histoire est choisie dans une liste : pas de note
+    if sc.score < s.news_min_score:  # le tri de la file la refuserait après le montage (curate.news_reason)
         _set(video_id, status="skipped", progress=0,
              error=f"Sujet jugé peu intéressant ({sc.score:.0f}/10, minimum {s.news_min_score:g})")
         return None
