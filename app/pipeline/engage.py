@@ -87,7 +87,7 @@ def content_title(text: str, video_title: str = "", recent: list[str] | None = N
         n = len(sent)
         score = sum(is_keyword(w) for w in sent.split()) * 2 + sent.count("!") + sent.count("?") * 1.5
         score -= abs(n - 45) / 15  # ni trop court ni trop long
-        if any(similarity(sent, r) >= 0.75 for r in recent):
+        if any(similarity(sent, r) >= 0.75 for r in recent) or bad_title(sent):
             score -= 10
         if score > best_score:
             best, best_score = sent, score
@@ -174,12 +174,19 @@ _MISLEADING = re.compile(
     r"officiel\w*|annonce officielle|clique|abonne\w*|(?:100|cent) ?% (?:vrai|r[ée]el))\b", re.I)
 
 
+# Remerciement d'un don ou d'un abonnement : dit dans tous les lives, ne raconte rien de la scène
+_THANKS = re.compile(r"\bmerci\b[^.!?]{0,45}?(?:€|\b(?:euros?|balles|dons?|donations?|subs?|resubs?|abos?|abonnements?|mois|"
+                     r"bits|raids?|follows?|primes?|gifts?|giftsubs?|soutien)\b)", re.I)
+
+
 def bad_title(title: str) -> str:
     """Pourquoi ce titre ne doit pas partir ("" = il est correct)."""
     if _VULGAR.search(title or ""):
         return "vulgaire"
     if _MISLEADING.search(title or ""):
         return "trompeur ou vide"
+    if _THANKS.search(title or ""):
+        return "remerciement de don"
     if has_placeholder(title):
         return "« X » au lieu du nom"
     if copies_example(title):
