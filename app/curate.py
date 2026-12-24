@@ -111,9 +111,13 @@ def reason(clip: Clip, video: Video, info: dict, keywords: str = "", bar: float 
         return news_reason(clip, info)
     if engage.has_placeholder(info.get("hook") or info.get("title", "")):
         return "Accroche ratée incrustée dans la vidéo (« X » au lieu du nom du streamer)"
-    if info.get("comment_text") and not info.get("comment_by"):
-        # 23/12 : les premiers commentaires, écrits par l'IA du serveur, étaient plats et parfois faux
-        return "Voix de commentaire ratée (écrite par l'IA du serveur)"
+    if info.get("comment_text"):
+        from .pipeline import commentary
+        if cfg.comment_share <= 0:
+            return "Voix de commentaire coupée (COMMENT_SHARE=0)"
+        # 23 et 24/12 : les premiers commentaires étaient plats et parfois faux
+        if (info.get("comment_rules") or 0) < commentary.RULES:
+            return "Voix de commentaire écrite avec d'anciennes règles"
     if not cfg.allow_parts and clip.part_count > 1:
         return "Clip en plusieurs parties (la suite n'est presque jamais vue en Shorts)"
     floor = base_min() if floor is None else floor

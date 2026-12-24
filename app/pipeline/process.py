@@ -847,7 +847,8 @@ def render_moments(video: Video, src: Path, segments: list[dict], moments: list)
                                                   "thumb": thumb if status == "ready" else "",
                                                   "thumb_wide": thumb_wide if status == "ready" else "",
                                                   "thumb_frame0": frame0 and status == "ready",
-                                                  **({"comment_text": " ".join(v.text for v in voice), "comment_by": voice[0].by}
+                                                  **({"comment_text": " ".join(v.text for v in voice), "comment_by": voice[0].by,
+                                                      "comment_rules": commentary.RULES}
                                                      if voice else {}),
                                                   "wide": wide, "cam": cam.as_dict() if cam is not None else None,
                                                   "wide_peak": highlights.out_time(body, m.features["peak"])

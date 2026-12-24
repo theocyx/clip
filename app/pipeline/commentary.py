@@ -7,7 +7,8 @@ comparent sur la page Stats (réglage « comment », jamais généralisé tout s
 L'IA écrit 3 phrases courtes à partir de ce qui est dit : la situation, une réaction au milieu, un avis à la fin. Une
 phrase qui cite un nom ou un chiffre absent de l'extrait, ou qui recopie notre consigne, est jetée (22/12 : le premier
 clip commenté disait « qui joue et dans quelle situation il est »). Une autre IA relit ensuite chaque phrase : fausse,
-vague ou sans rapport, elle n'est pas lue. Sans relecture, pas de voix. La voix se pose là où le streamer parle le moins,
+vague ou sans rapport, elle n'est pas lue. Sans relecture, pas de voix. La transcription ne dit pas qui parle : quand
+des personnages du jeu dialoguent, pas de voix (24/12 : une phrase de Lucia attribuée au streamer). La voix se pose là où le streamer parle le moins,
 le son du live baisse dessous et ses sous-titres laissent la place à ceux de la voix."""
 from __future__ import annotations
 
@@ -31,6 +32,11 @@ LEVEL = 0.2  # volume moyen visé de la voix : au niveau du live (-14 à -15 LUF
 COPY = 5  # mots de suite identiques à ceux du streamer (ou de la consigne) = phrase recopiée
 TRIES = 2  # IA essayées pour écrire le commentaire
 MIN_NOTE = 7  # note minimum d'une phrase à la relecture par une autre IA
+RULES = 2  # version de ces règles, gardée avec le clip : une voix écrite avec d'anciennes règles ne part pas (curate.reason)
+CAST = re.compile(r"\b(?:lucia|jason)\b", re.I)  # personnages du jeu : leurs dialogues se confondent avec le streamer
+# physique, origine, santé ou vie privée : on ne commente jamais la personne
+PERSONAL = re.compile(r"\b(?:apparence|physique|physiquement|semblable à|ressembl\w+|indien\w*|arabe\w*|asiati\w+|"
+                      r"africain\w*|chinois\w*|gitan\w*|origines?|gross?e?s?|maigres?|moches?|poids|malad\w+|enceinte)\b", re.I)
 KNOWN = "gta 6 vi grand theft auto rockstar vice city leonida lucia jason playstation xbox twitch youtube"
 
 
@@ -76,6 +82,8 @@ def problem(line: str, said: str, context: str) -> str:
         return "recopie le streamer"
     if re.search(r"\b(?:tu|te|toi|ton|ta|tes)\b|\bt['’]", line, re.I):
         return "parle à quelqu'un"  # la voix raconte le streamer à la 3e personne
+    if PERSONAL.search(line):
+        return "parle de la personne"
     known = set(engage.words(f"{said} {context} {KNOWN}"))
     if any(d not in known for d in re.findall(r"\d+", line)):
         return "chiffre inventé"
@@ -117,6 +125,9 @@ def write(segments: list[dict], a: float, b: float, title: str, streamer: str
     if not said:
         return {}, None, ""
     text = " ".join(s["text"].strip() for s in said)
+    if CAST.search(f"{title} {text}"):
+        log.info("Pas de voix : dialogue du jeu possible, impossible de savoir qui parle")
+        return {}, None, ""
     numbered = "\n".join(f"[{i}] ({s['start'] - a:.0f} s) {s['text'].strip()}" for i, s in enumerate(said, 1))
     out, data, skip, writer = {}, {}, set(), ""
     for _ in range(TRIES):

@@ -21,3 +21,11 @@ def _gta6_override_reset():
     yield
     from app.config import get_settings
     (get_settings().data_dir / "gta6_mode").unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _last_judge_reset():
+    """La dernière IA qui a répondu dans un test ne doit pas signer les relectures simulées du suivant."""
+    from app.pipeline import llm
+    llm._TL.who = ""
+    yield
