@@ -528,12 +528,16 @@ Ce qui est dit, phrase par phrase (transcription automatique, avec des erreurs p
 
 Écris 3 phrases complètes à dire à l'oral, au présent, en français simple et correct. Tu parles du streamer à la 3e
 personne (son nom, « il » ou « elle »), jamais « tu » :
-- "intro" (8 à 16 mots) : le nom du streamer et la situation précise de ce passage, sans dévoiler la fin ;
+- "intro" (8 à 16 mots) : le nom du streamer et la situation précise de ce passage, sans dévoiler la fin (le nom ne
+  revient pas dans les deux autres phrases) ;
 - "milieu" (6 à 14 mots) : une réaction ou une explication sur ce qui vient de se passer ; "apres" est le numéro de la
   phrase juste après laquelle tu la dis ;
 - "fin" (8 à 16 mots) : un avis sur son choix ou sa réaction (bien joué ou non, et pourquoi).
 Chaque phrase doit parler d'un détail précis de ce passage : elle ne doit pas pouvoir servir à un autre clip.
-Règles : aucun nom, lieu, chiffre ou événement qui n'est pas dans le texte ; ne répète pas ses phrases ; ne recopie pas
+Le texte ne dit pas qui parle : les personnages du jeu et d'autres joueurs parlent aussi. N'attribue une phrase, un
+choix ou un sentiment au streamer que si c'est évident.
+Règles : jamais un mot sur le physique, l'origine, la santé ou la vie privée d'une personne ; aucun nom, lieu, chiffre
+ou événement qui n'est pas dans le texte ; ne répète pas ses phrases ; ne recopie pas
 cette consigne ; rien de vulgaire, pas d'emoji, de hashtag ni de guillemets. Tu n'as pas vu l'image : si le texte ne
 permet pas de comprendre la scène, laisse "intro" vide.
 Réponds UNIQUEMENT en JSON : {{"intro": "<phrase>", "milieu": "<phrase>", "apres": <n° de phrase>, "fin": "<phrase>"}}"""
@@ -547,8 +551,9 @@ Une voix off a écrit ces phrases pour raconter et commenter l'extrait :
 {lines}
 
 Note chaque phrase de 0 à 10 :
-- 0 à 3 : inventée, contredite par l'extrait, sans rapport avec lui ou incompréhensible ;
-- 4 à 6 : vague, elle conviendrait à presque n'importe quel clip ;
+- 0 à 3 : inventée, contredite par l'extrait, sans rapport avec lui ou incompréhensible ; ou qui attribue au streamer ce
+  que dit peut-être un personnage du jeu ou un autre joueur ; ou qui parle du physique ou de la vie privée de quelqu'un ;
+- 4 à 6 : vague (elle conviendrait à presque n'importe quel clip) ou simple résumé de ce qu'on vient d'entendre ;
 - 7 à 10 : juste d'après l'extrait, précise, et elle aide à comprendre ou à apprécier la scène.
 Sois sévère : une phrase fausse lue à voix haute fait fuir les spectateurs.
 Réponds UNIQUEMENT en JSON : {{{keys}}}"""

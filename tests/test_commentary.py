@@ -79,6 +79,10 @@ def test_share_is_stable_and_close_to_one_in_four(monkeypatch):
     ("tu n'as pas vu l'image", "recopie la consigne"),
     ("T'as toujours des choses à faire.", "parle à quelqu'un"),
     ("Il fonce, va-t-il vraiment semer la police comme ça ?", ""),
+    # 24/12 : physique ou origine d'une vraie personne
+    ("Ces remarques sur son apparence la laissent visiblement perplexe.", "parle de la personne"),
+    ("Il évoque des gens qui le trouvent semblable à une Indienne.", "parle de la personne"),
+    ("La voiture a une belle apparence, il la vole aussitôt.", "parle de la personne"),
 ])
 def test_lines_are_checked(line, why):
     assert commentary.problem(line, " ".join(SAID), "Michou vole un flic dans GTA 6 Michou") == why
@@ -94,6 +98,29 @@ def test_write_needs_a_real_commentary(monkeypatch):
     assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None, "")
     monkeypatch.setattr(llm, "commentary", lambda *a, **k: {})  # IA muette
     assert commentary.write(segs(), 0, 45, "t", "Michou") == ({}, None, "")
+
+
+def test_no_voice_over_a_dialogue_of_the_game(monkeypatch):
+    """24/12 : « Fakemonster affronte Jason, qui cherche à revenir vers elle » alors que c'était Lucia qui parlait."""
+    asked = []
+    monkeypatch.setattr(llm, "commentary", lambda *a, **k: asked.append(1) or dict(GOOD))
+    scene = segs()
+    scene[1]["text"] = "Jason, je ne te fais plus confiance"
+    assert commentary.write(scene, 0, 45, "Lucia rejette Jason", "Michou") == ({}, None, "") and not asked
+    assert commentary.write(segs(), 0, 45, "Lucia rejette Jason", "Michou")[0] == {}  # le titre le dit aussi
+    assert commentary.write(segs(), 0, 45, "Michou vole un flic", "Michou")[0]
+
+
+def test_old_voices_are_withdrawn(monkeypatch):
+    from app import curate
+    clip, video = Clip(id=1, video_id=1, start=0, end=30, title="Michou vole un flic GTA 6"), Video(key="k", url="u", title="GTA 6")
+    info = {"llm": 9.0, "text": "gta 6", "comment_text": "Michou vole.", "comment_by": "munito|m"}
+    monkeypatch.setattr(get_settings(), "comment_share", 0.25)
+    assert "anciennes règles" in curate.reason(clip, video, info, floor=8)
+    ok = {**info, "comment_rules": commentary.RULES}
+    assert curate.reason(clip, video, ok, floor=8) == ""
+    monkeypatch.setattr(get_settings(), "comment_share", 0)  # voix coupée : les clips déjà montés avec ne partent plus
+    assert "coupée" in curate.reason(clip, video, ok, floor=8)
 
 
 def test_copied_instructions_are_never_read(monkeypatch):
@@ -270,7 +297,7 @@ def test_clip_is_rendered_with_its_voice(monkeypatch, tmp_path):
     info = _moment_rendered(monkeypatch, tmp_path, "voix:ok", lambda *a, **k: seen.append(k.get("voice")))
     assert len(seen[0]) == 3 and seen[0][0].text == GOOD["intro"]
     assert info["comment_text"].startswith(GOOD["intro"]) and info["exp"]["comment"] == "on"
-    assert info["comment_by"] == "mistral|m"
+    assert info["comment_by"] == "mistral|m" and info["comment_rules"] == commentary.RULES
 
 
 def test_clip_is_rendered_without_voice_if_the_mix_fails(monkeypatch, tmp_path):

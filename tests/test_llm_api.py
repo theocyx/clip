@@ -506,10 +506,12 @@ def test_commentary_is_written_by_a_strong_ai_or_not_at_all(net, monkeypatch):
     assert llm.check_commentary("il vole", "Michou", {"intro": "Il vole."}) == {} and posts(calls)[-1] == "ollama"
 
 
-def test_clip_with_a_voice_written_by_the_server_is_withdrawn():
+def test_clip_with_a_voice_written_by_the_server_is_withdrawn(monkeypatch):
     from app import curate
+    monkeypatch.setattr(get_settings(), "comment_share", 0.25)
+    from app.pipeline import commentary
     from app.models import Clip, Video
     clip, video = Clip(video_id=1, group="g", start=0, end=40, title="Il vole un avion GTA 6"), Video(key="k", url="u", title="GTA 6")
     info = {"llm": 9.5, "polished": True, "comment_text": "Il partage un site, ce qui montre son côté servi."}
     assert "Voix" in curate.reason(clip, video, info, floor=8)
-    assert curate.reason(clip, video, {**info, "comment_by": "gemini|g"}, floor=8) == ""
+    assert curate.reason(clip, video, {**info, "comment_by": "gemini|g", "comment_rules": commentary.RULES}, floor=8) == ""
