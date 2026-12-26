@@ -9,6 +9,7 @@ from app import curate, db, learning, notify
 from app.config import get_settings
 from app.models import Clip, ClipInfo, Post, PostStat, Tuning, Video, now
 from app.pipeline import llm
+from tests.files import clip_file
 
 
 def _cleanup():
@@ -36,7 +37,7 @@ def test_only_top_clips_and_polish(monkeypatch):
         ids = []
         for i in range(10):  # scores 0.0 … 0.9 : seuls 0.8 et 0.9 sont dans les 20 % meilleurs
             c = Clip(video_id=v.id, group=f"b{i}", start=0, end=30, score=i / 10, title=f"GTA 6 : moment {i}",
-                     path=__file__)
+                     path=clip_file())
             s.add(c)
             s.commit()
             s.add(ClipInfo(clip_id=c.id, data=json.dumps({"llm": 8, "text": f"il se passe un truc fou numéro {i}",

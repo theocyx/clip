@@ -1,5 +1,6 @@
 from app import db, platforms, worker
 from app.models import Clip, Post, Video
+from tests.files import clip_file
 
 
 def _clip(key):
@@ -7,7 +8,7 @@ def _clip(key):
         v = Video(key=key, url="u", title="GTA 6 day one", status="done")
         s.add(v)
         s.commit()
-        c = Clip(video_id=v.id, group=key, start=0, end=60, score=0.5, title=key, path=__file__)
+        c = Clip(video_id=v.id, group=key, start=0, end=60, score=0.5, title=key, path=clip_file())
         s.add(c)
         s.commit()
         s.add(Post(clip_id=c.id, platform="tiktok"))

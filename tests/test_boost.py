@@ -4,6 +4,7 @@ from datetime import timedelta
 from app import boost, curate, learning, pace, platforms, worker
 from app.models import now
 from app.pipeline import process
+from tests.files import clip_file
 
 
 def _reset(monkeypatch):
@@ -73,7 +74,7 @@ def test_polish_fails_once_then_goes_in_boost(monkeypatch):
         v = Video(key="boost:1", url="u", title="GTA 6 RP", status="done")
         s.add(v)
         s.commit()
-        c = Clip(video_id=v.id, group="b1", start=0, end=30, score=0.9, title="GTA 6 : la fuite", path=__file__,
+        c = Clip(video_id=v.id, group="b1", start=0, end=30, score=0.9, title="GTA 6 : la fuite", path=clip_file(),
                  status="ready")
         s.add(c)
         s.commit()

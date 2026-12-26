@@ -119,3 +119,10 @@ def test_cleanup(monkeypatch):
     assert not paths["never"].exists() and paths["pending"].exists()
     with db.session() as s:
         assert s.get(Clip, clips["never"].id).status == "deleted"
+
+
+def test_cleanup_never_touches_the_repository():
+    """Un clip de test qui pointe sur un fichier du dépôt le ferait effacer par le ménage."""
+    from pathlib import Path
+    here = Path(__file__).parent
+    assert [f.name for f in here.glob("test_*.py") if "path=" + "__file__" in f.read_text()] == []

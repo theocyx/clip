@@ -9,6 +9,7 @@ from app import curate, db, experiments, growth, interact, learning, platforms, 
 from app.config import get_settings
 from app.models import Clip, ClipInfo, Post, PostStat, Setting, Tuning, Video, now
 from app.publish import youtube
+from tests.files import clip_file
 
 
 def _cleanup():
@@ -31,7 +32,7 @@ def _clip(s, key, info, title="Domingo GTA 6 : la poursuite", published_min=None
         s.add(v)
         s.commit()
     c = Clip(video_id=v.id, group=f"g{title}{published_min}", start=0, end=40, score=0.5, title=title,
-             path=__file__, created_at=created or now())
+             path=clip_file(), created_at=created or now())
     s.add(c)
     s.commit()
     s.add(ClipInfo(clip_id=c.id, data=json.dumps(info)))

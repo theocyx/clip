@@ -14,6 +14,7 @@ from app.models import Clip, ClipInfo, Post, PostStat, Setting, Source, Tuning, 
 from app.news import generate as news
 from app.pipeline import subtitles
 from app.publish import youtube
+from tests.files import clip_file
 
 
 def _cleanup():
@@ -152,7 +153,7 @@ def test_reserve_keeps_near_threshold_gta_clips(monkeypatch):
         posts = {}
         for name, note, score in (("top", 9, 0.5), ("near", 7.5, 0.9), ("near2", 7, 0.3), ("bad", 6, 0.99)):
             c = Clip(video_id=v.id, group=name, start=0, end=40, score=score, title=f"Domingo GTA 6 : {name}",
-                     path=__file__)
+                     path=clip_file())
             s.add(c)
             s.commit()
             s.add(ClipInfo(clip_id=c.id, data=json.dumps({"llm": note, "text": "gta 6 braquage"})))
@@ -181,7 +182,7 @@ def test_weak_format_waits_behind_gta(monkeypatch):
         gta, actu = _video(s, "boost:gta"), _video(s, "news:boost-1", title="Actu")
         ids = []
         for v, score in ((actu, 5.0), (gta, 1.0)):
-            c = Clip(video_id=v.id, group=f"g{v.id}", start=0, end=30, score=score, title="t", path=__file__)
+            c = Clip(video_id=v.id, group=f"g{v.id}", start=0, end=30, score=score, title="t", path=clip_file())
             s.add(c)
             s.commit()
             p = Post(clip_id=c.id, platform="youtube")
@@ -190,7 +191,7 @@ def test_weak_format_waits_behind_gta(monkeypatch):
             ids.append(p.id)
         # aucune actu publiée depuis 3 jours : c'est son tour d'être testée, elle passe normalement
         assert [p.id for p, _ in worker.queue(s, "youtube")] == [ids[0], ids[1]]
-        old = Clip(video_id=actu.id, group="old", start=0, end=30, score=1, title="t", path=__file__)
+        old = Clip(video_id=actu.id, group="old", start=0, end=30, score=1, title="t", path=clip_file())
         s.add(old)
         s.commit()
         s.add(Post(clip_id=old.id, platform="youtube", status="published", published_at=now() - timedelta(days=1)))
@@ -377,7 +378,7 @@ def test_monetization_forecast(monkeypatch):
     monkeypatch.setattr(cfg, "rpm_long", 1.5)
     with db.session() as s:
         v = _video(s, "fc:shorts")
-        c = Clip(video_id=v.id, group="g", start=0, end=30, score=0.5, title="A", path=__file__)
+        c = Clip(video_id=v.id, group="g", start=0, end=30, score=0.5, title="A", path=clip_file())
         s.add(c)
         s.commit()
         s.add(Post(clip_id=c.id, platform="youtube", status="published", remote_id="yt1",
@@ -406,7 +407,7 @@ def test_monetization_either_shorts_or_long_hours():
     _cleanup()
     with db.session() as s:
         v = _video(s, "fc:paths")
-        c = Clip(video_id=v.id, group="g", start=0, end=30, score=0.5, title="A", path=__file__)
+        c = Clip(video_id=v.id, group="g", start=0, end=30, score=0.5, title="A", path=clip_file())
         s.add(c)
         s.commit()
         s.add(Post(clip_id=c.id, platform="youtube", status="published", remote_id="yt1",
