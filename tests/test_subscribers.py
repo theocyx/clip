@@ -9,6 +9,7 @@ from app import db, experiments, interact, learning, worker
 from app.config import get_settings
 from app.models import Clip, ClipInfo, Post, PostStat, Source, Video, now
 from app.pipeline import process
+from tests.files import clip_file
 
 
 def _cleanup():
@@ -30,7 +31,7 @@ def _source(s, name):
 
 
 def _clip(s, video, title, published_h=None, info=None):
-    c = Clip(video_id=video.id, group=f"g{title}", start=0, end=30, score=0.5, title=title, path=__file__)
+    c = Clip(video_id=video.id, group=f"g{title}", start=0, end=30, score=0.5, title=title, path=clip_file())
     s.add(c)
     s.commit()
     s.add(ClipInfo(clip_id=c.id, data=json.dumps(info or {})))

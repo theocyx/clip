@@ -8,6 +8,7 @@ from app import curate, db, gta6, worker
 from app.config import get_settings
 from app.models import Clip, ClipInfo, Post, Tuning
 from app.pipeline import llm
+from tests.files import clip_file
 
 
 def test_note10_reads_decimals():
@@ -36,7 +37,7 @@ def test_best_clip_first_even_in_gta6_mode(monkeypatch):
         ids = {}
         for name, score, age in (("gotaga", 0.8044, 24.4), ("frais", 0.6798, 0.6), ("tout_neuf", 0.5309, 0.0),
                                  ("proche", 0.79, 0.2)):
-            c = Clip(video_id=v.id, group=name, start=0, end=30, score=score, title=name, path=__file__,
+            c = Clip(video_id=v.id, group=name, start=0, end=30, score=score, title=name, path=clip_file(),
                      created_at=worker.now() - timedelta(hours=age))
             s.add(c)
             s.commit()
@@ -63,7 +64,7 @@ def test_reserve_counted_per_platform(monkeypatch):
         posts = {}
         for name, score in (("a", 0.9), ("b", 0.8), ("c", 0.7)):
             c = Clip(video_id=v.id, group=name, start=0, end=40, score=score, title=f"Domingo GTA 6 : {name}",
-                     path=__file__)
+                     path=clip_file())
             s.add(c)
             s.commit()
             s.add(ClipInfo(clip_id=c.id, data=json.dumps({"llm": 7.4, "text": "gta 6 braquage"})))

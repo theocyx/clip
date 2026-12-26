@@ -8,6 +8,7 @@ from app import curate, db, worker
 from app.config import get_settings
 from app.models import Clip, ClipInfo, Post, PostStat, Source, Video
 from app.pipeline import llm
+from tests.files import clip_file
 
 
 def _cleanup():
@@ -41,7 +42,7 @@ def test_publish_waits_for_minimum_and_review(monkeypatch):
 
         def clip(score, info, error=""):
             c = Clip(video_id=v.id, group=f"g{score}", start=0, end=30, score=score, title=f"GTA 6 {score}",
-                     path=__file__, status="ready")
+                     path=clip_file(), status="ready")
             s.add(c)
             s.commit()
             s.add(ClipInfo(clip_id=c.id, data=json.dumps(info)))
@@ -77,7 +78,7 @@ def test_review_retried_then_first_note_kept(monkeypatch):
         v = Video(key="gate:2", url="u", title="GTA 6 RP", status="done")
         s.add(v)
         s.commit()
-        c = Clip(video_id=v.id, group="g2", start=0, end=30, score=0.9, title="GTA 6 : la fuite", path=__file__,
+        c = Clip(video_id=v.id, group="g2", start=0, end=30, score=0.9, title="GTA 6 : la fuite", path=clip_file(),
                  status="ready")
         s.add(c)
         s.commit()

@@ -1,6 +1,7 @@
 from app import db, platforms, worker
 from app.config import get_settings
 from app.models import Clip, Post, Video
+from tests.files import clip_file
 
 
 def test_publication_order_and_limits(monkeypatch):
@@ -8,9 +9,9 @@ def test_publication_order_and_limits(monkeypatch):
         v = Video(key="w:1", url="u", title="t", status="done")
         s.add(v)
         s.commit()
-        c1 = Clip(video_id=v.id, group="g", part=1, part_count=2, start=0, end=60, score=0.5, title="p1", path=__file__)
-        c2 = Clip(video_id=v.id, group="g", part=2, part_count=2, start=60, end=120, score=0.5, title="p2", path=__file__)
-        c3 = Clip(video_id=v.id, group="h", part=1, part_count=1, start=200, end=260, score=0.9, title="solo", path=__file__)
+        c1 = Clip(video_id=v.id, group="g", part=1, part_count=2, start=0, end=60, score=0.5, title="p1", path=clip_file())
+        c2 = Clip(video_id=v.id, group="g", part=2, part_count=2, start=60, end=120, score=0.5, title="p2", path=clip_file())
+        c3 = Clip(video_id=v.id, group="h", part=1, part_count=1, start=200, end=260, score=0.9, title="solo", path=clip_file())
         s.add_all([c1, c2, c3])
         s.commit()
         for c in (c1, c2, c3):

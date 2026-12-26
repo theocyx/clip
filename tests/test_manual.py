@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app import db, platforms, worker
 from app.models import Clip, Post, Video
 from app.web import main, mfa
+from tests.files import clip_file
 
 
 def _clips(prefix, scores):
@@ -16,7 +17,7 @@ def _clips(prefix, scores):
             s.add(v)
             s.commit()
             c = Clip(video_id=v.id, group=f"{prefix}{i}", start=0, end=60, score=sc, title=f"{prefix} {sc}",
-                     path=__file__)
+                     path=clip_file())
             s.add(c)
             s.commit()
             s.add(Post(clip_id=c.id, platform="youtube"))

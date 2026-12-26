@@ -6,6 +6,7 @@ from app import curate, db, learning, platforms, worker
 from app.models import Clip, ClipInfo, Post, Source, Tuning, Video
 from app.pipeline import engage
 from app.publish import youtube
+from tests.files import clip_file
 
 LIVE = "#GTAVI Live Stream 137 Heures !wankul"
 
@@ -29,7 +30,7 @@ def test_fix_title_never_copies_live_title():
 
 def _clip(s, video, title, score=0.5, part=1, part_count=1, info=None, age_h=1.0):
     c = Clip(video_id=video.id, group=f"q{title}{part}", part=part, part_count=part_count, start=0, end=30,
-             score=score, title=title, path=__file__, created_at=worker.now() - timedelta(hours=age_h))
+             score=score, title=title, path=clip_file(), created_at=worker.now() - timedelta(hours=age_h))
     s.add(c)
     s.commit()
     s.add(ClipInfo(clip_id=c.id, data=json.dumps(info or {})))
@@ -162,7 +163,7 @@ def test_used_today_resets_at_midnight():
         v = Video(key="q:midnight", url="u", title="t", status="done")
         s.add(v)
         s.commit()
-        c = Clip(video_id=v.id, group="mid", start=0, end=30, title="GTA 6 : minuit", path=__file__)
+        c = Clip(video_id=v.id, group="mid", start=0, end=30, title="GTA 6 : minuit", path=clip_file())
         s.add(c)
         s.commit()
         for delta in (timedelta(minutes=-30), timedelta(hours=-3), timedelta(minutes=5)):

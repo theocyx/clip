@@ -13,6 +13,7 @@ from app.models import Clip, ClipInfo, Post, PostStat, Tuning, Video
 from app.news import script, visuals
 from app.pipeline import engage, llm, sources
 from app.publish import creds, youtube
+from tests.files import clip_file
 
 EXPIRED = "('invalid_grant: Token has been expired or revoked.', {'error': 'invalid_grant'})"
 
@@ -31,7 +32,7 @@ def test_youtube_expired_token_pauses_publishing(monkeypatch):
         s.add(v)
         s.commit()
         c = Clip(video_id=v.id, group="ryt", start=0, end=30, score=0.9, title="GTA 6 : il vole un avion",
-                 path=__file__)
+                 path=clip_file())
         s.add(c)
         s.commit()
         p = Post(clip_id=c.id, platform="youtube")
@@ -106,7 +107,7 @@ def test_curate_does_not_lock_db_during_ai_calls(monkeypatch):
         s.commit()
         for i in range(3):
             c = Clip(video_id=v.id, group=f"rl{i}", start=0, end=30, score=0.9 - i / 10, title=f"GTA 6 : moment {i}",
-                     path=__file__)
+                     path=clip_file())
             s.add(c)
             s.commit()
             s.add(ClipInfo(clip_id=c.id, data=json.dumps({"llm": 8, "text": f"il se passe un truc fou numéro {i}"})))
